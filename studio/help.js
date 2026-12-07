@@ -87,7 +87,7 @@ function renderHelp() {
       b.onclick = () => { HELP.topic = tp.id; renderHelp(); };
       list.appendChild(b);
     }
-    if (!hits.length) list.appendChild(el("p", "key-hint", "Nothing about that yet. Try another word, or ask Claude in the Ask Claude tab."));
+    if (!hits.length) list.appendChild(el("p", "key-hint", "Nothing about that yet. Try another word, or ask Claude in the Claude tab."));
   };
   search.oninput = fill;
   search.onkeydown = (e) => {

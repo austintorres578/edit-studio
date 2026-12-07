@@ -323,7 +323,7 @@ function replaceBox(card, o) {
   if (asked) {
     wrap.appendChild(el("div", "ins-note", "Replacement asked for: “" + asked.replace_broll.with + "”"));
     const busy = S.claude && (S.claude.runs || []).length;
-    buttons(wrap, [[busy ? "Claude is on it…" : "Ask Claude now", busy ? "Follow it on the Ask Claude tab" : "Start Claude on your open requests",
+    buttons(wrap, [[busy ? "Claude is on it…" : "Ask Claude now", busy ? "Follow it on the Claude tab" : "Start Claude on your open requests",
       () => (busy ? showTab("notes") : sendToClaude())],
       ["Cancel", "Take this request back", () => {
         S.doc.notes = S.doc.notes.filter((n) => n !== asked);
@@ -1195,7 +1195,7 @@ function noteMenu(id) {
   if (!n) return null;
   const done = n.status === "done";
   return { title: "Request: " + String(n.text || "(no text)").slice(0, 36), items: [
-    { label: "Open in Ask Claude", fn: () => { seek(noteTime(n)); showTab("notes"); flashNote(n.id); } },
+    { label: "Open in the Claude tab", fn: () => { seek(noteTime(n)); showTab("notes"); flashNote(n.id); } },
     { label: done ? "Reopen" : "Mark done", fn: () => {
       n.status = done ? "open" : "done";
       if (n.status === "done") n.done_at = new Date().toISOString(); else delete n.done_at;

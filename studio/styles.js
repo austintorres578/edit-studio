@@ -458,7 +458,7 @@ function applyPanel(box, s) {
     try { await applyStyle(s); } finally { go.disabled = false; go.textContent = "Apply style"; }
   };
   box.appendChild(go);
-  box.appendChild(el("p", "key-hint", "One undo step (Ctrl+Z puts it all back). The requests go to Ask Claude."));
+  box.appendChild(el("p", "key-hint", "One undo step (Ctrl+Z puts it all back). The requests go to the Claude tab."));
 }
 
 function dipCount(s) {
@@ -558,7 +558,7 @@ async function applyStyle(s) {
   }
   if (asks.length) { if (S.doc.status === "approved") S.doc.status = "draft"; notesChanged(); }
   const lines = done.map((t) => el("li", null, t));
-  if (asks.length) lines.push(el("li", null, asks.length + " request" + (asks.length === 1 ? "" : "s") + " for Claude (Ask Claude tab)"));
+  if (asks.length) lines.push(el("li", null, asks.length + " request" + (asks.length === 1 ? "" : "s") + " for Claude (Claude tab)"));
   const ul = el("ul", "sty-sum");
   lines.forEach((li) => ul.appendChild(li));
   modal("Applied " + s.name, [ul, el("p", "key-hint", done.length ? "Ctrl+Z undoes the timeline changes in one step." : "")],

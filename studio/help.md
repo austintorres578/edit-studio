@@ -314,13 +314,13 @@ For anything bigger than a few clicks: tightening, captions, motion graphics, B-
 2. Write what should change: "tighten the pauses", "B-roll of a city here", "add animated captions". Attach a file or paste a link if Claude should use it, or show it on the frame with **✎ Edit frame** ([[frame]]).
 3. Add as many requests as you like, then click **Ask Claude** at the top. Claude Code starts on them in the background: nothing to copy or paste.
 
-While it works, the top button says **Claude is working…** with about how long is left, and the Ask Claude tab shows how many requests are done (a bar, "2 of 5 requests done · about 4 min left"), which one it's on (click it to jump there) and what it's doing right now, with **Live log** (every step) and **Stop**. Timeline changes appear in the app as Claude makes them (one `Ctrl+Z` puts your version back). Bigger versions appear under [[versions]]; an animation on one clip opens as a preview for you to approve ([[proposal]]). Each request gets a reply when it's done, and a banner says when Claude has finished.
+While it works, the top button says **Claude is working…** with about how long is left, and the Claude tab shows how many requests are done (a bar, "2 of 5 requests done · about 4 min left"), which one it's on (click it to jump there) and what it's doing right now, with **Live log** (every step) and **Stop**. Timeline changes appear in the app as Claude makes them (one `Ctrl+Z` puts your version back). Bigger versions appear under [[versions]]; an animation on one clip opens as a preview for you to approve ([[proposal]]). Each request gets a reply when it's done, and a banner says when Claude has finished.
 
-- **On the Requests lane** the one Claude is on pulses, the rest of this run are striped, and ones waiting for the next run are dimmed. In the Ask Claude list they say **Claude is on it**, **In this run** or **Next run**. Hover one on the lane for the time left. The time is a guess from how long your earlier runs took.
+- **On the Requests lane** the one Claude is on pulses, the rest of this run are striped, and ones waiting for the next run are dimmed. In the Claude tab they say **Claude is on it**, **In this run** or **Next run**. Hover one on the lane for the time left. The time is a guess from how long your earlier runs took.
 - **Keep editing while Claude works.** Cut, trim, move B-roll, add requests: when Claude saves a change at the same time, the two are merged clip by clip, so neither of you loses anything. If you both changed the same thing on the same clip, the last one to save wins. The top line says **Saved, with Claude's changes merged in** when that happens, and one `Ctrl+Z` takes Claude's change back out.
 - Requests you add while Claude works wait for its next run: click **Ask Claude** again and it starts on them when it's done.
 - **Continue in Claude** opens that run's conversation in the Claude app, to talk it through or ask for more.
-- **Choose which Claude does it**: at the top of the Ask Claude tab, **Model** picks the Claude model (Opus is the default; Sonnet is faster and cheaper; Haiku is fastest, for small jobs) and **Effort** picks how hard it thinks (Low is quickest; High, Extra high and Max think more but take longer and use more of your plan; Default leaves it to Claude Code). It applies from the next time you press **Ask Claude**, in every project, and the run shows which it used. See [[claude-model]].
+- **Choose which Claude does it**: at the top of the Claude tab, **Model** picks the Claude model (Opus is the default; Sonnet is faster and cheaper; Haiku is fastest, for small jobs) and **Effort** picks how hard it thinks (Low is quickest; High, Extra high and Max think more but take longer and use more of your plan; Default leaves it to Claude Code). It applies from the next time you press **Ask Claude**, in every project, and the run shows which it used. See [[claude-model]].
 - The first time, Claude Code may need you to sign in: click **Sign in**, sign in in your browser, and press **Ask Claude** again. **Copy instead** gives you the line to paste into Claude Code yourself, like before.
 - Nobody is there to answer Claude's questions, so it makes the sensible choice and says what it chose in the reply. Anything risky it isn't allowed to do on its own; it says so in the reply.
 
@@ -329,13 +329,13 @@ tab: notes
 show: #claudePick
 keywords: model, opus, sonnet, haiku, fable, effort, thinking, faster, cheaper, smarter, usage, cost, speed, slow
 
-Pick which Claude does your requests, and how hard it thinks, at the top of the **Ask Claude** tab:
+Pick which Claude does your requests, and how hard it thinks, at the top of the **Claude tab**:
 
 1. **Model**: **Opus** (the default) for long, careful edits; **Fable**, Claude Code's newest model family; **Sonnet**, faster and cheaper, good for most requests; **Haiku**, fastest and cheapest, for small, simple requests ("move this title", "lower the music").
 2. **Effort**: **Low** for quick, clear jobs; **Medium** in between; **High**, **Extra high** or **Max** for big edits where it should think things through (slower, and they use more of your plan). **Default** leaves it to Claude Code.
 3. Press **Ask Claude** as usual.
 
-The choice is remembered for every project and used from the next run on (a run already working keeps what it started with). The Ask Claude tab and the Live log show which model and effort each run used. Style studies use the same choice.
+The choice is remembered for every project and used from the next run on (a run already working keeps what it started with). The Claude tab and the Live log show which model and effort each run used. Style studies use the same choice.
 
 ## proposal | Approve an animation Claude made for a clip
 tab: notes
@@ -357,7 +357,7 @@ keywords: frame, mockup, mock-up, arrow, arrows, direction, motion, path, layer,
 When it's easier to show than to say ("make this smaller, up there, tilted a bit"), draw it on the frame.
 
 1. Put the playhead on the moment and press `N` (or just press `F`).
-2. Click **✎ Edit frame** in the Ask Claude tab. The frame at the request's time opens with what's on screen as separate pieces: the clip (or, on a green screen, the background and you), each B-roll and each text.
+2. Click **✎ Edit frame** in the Claude tab. The frame at the request's time opens with what's on screen as separate pieces: the clip (or, on a green screen, the background and you), each B-roll and each text.
 3. Click a piece, then drag it to move it, drag a corner to resize it (hold `Shift` to stretch it freely) and drag the round handle on top to rotate it (`Shift` snaps to 15°). Arrow keys nudge it; `Delete` or **Remove** marks it to come out.
    While you drag, it snaps to the frame's centre and edges and lines up with the other pieces: a blue line means it's on the frame's centre, a pink line that it's level with an edge or another piece. Hold `Alt` to move it freely.
    **▲** / **▼** beside a piece in the list brings it forward or sends it back (`Ctrl+]` / `Ctrl+[`; add `Shift` to go all the way to the front or back), e.g. to put your logo behind you.
