@@ -22,7 +22,12 @@ Then open **Edit Studio** from the desktop or the Start menu. Your projects go i
 
 ## Updating
 
-Download the newer EditStudio.zip and run its Install.bat the same way. It updates the app and keeps your projects.
+Edit Studio updates itself: when a new version is out, a banner at the top offers **Update now**, and it restarts
+on its own when it's done. Your projects aren't touched. Help (`?`) has **Check for updates** and **Undo last update**
+at the bottom.
+
+You can also download the newer EditStudio.zip and run its Install.bat again: it updates the app and keeps your
+projects.
 
 ## Ask Claude
 

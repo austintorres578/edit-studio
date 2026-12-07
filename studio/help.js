@@ -114,6 +114,7 @@ function renderHelp() {
     trouble.appendChild(lg);
   }
   p.appendChild(trouble);
+  if (typeof updateRow === "function") p.appendChild(updateRow());
 }
 
 function renderHelpTopic(p, t) {

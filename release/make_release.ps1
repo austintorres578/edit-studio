@@ -82,12 +82,19 @@ foreach ($f in $files) {
 }
 Say "Edit Studio: $count files."
 
+# which version this is and where its updates come from (the app's Update now reads it; the dev copy has none)
+$RepoName = (gh repo view --json nameWithOwner -q .nameWithOwner 2>$null)
+if (-not $RepoName) { Fail "Couldn't tell which GitHub repo this is (gh repo view failed)." }
+[ordered]@{ repo = $RepoName.Trim(); version = $Version } | ConvertTo-Json |
+    Set-Content -Encoding ASCII "$Build\apps\edit-studio\update.json"
+
 # the Claude skills (not the account-synced ones or the trash)
 Get-ChildItem "$HOME\.claude\skills" -Directory -Force | Where-Object { $_.Name -notin '.trash', 'synced' } | ForEach-Object {
     Copy-Item -Recurse -LiteralPath $_.FullName "$Build\home\.claude\skills\"
     Say "Skill: $($_.Name)"
 }
 if (Test-Path "$HOME\.agents") { Copy-Item -Recurse -LiteralPath "$HOME\.agents" "$Build\home\" }
+Get-ChildItem $Build -Recurse -Directory -Force -Filter '__pycache__' | Remove-Item -Recurse -Force
 
 # what the installer needs to know about this kit (no Python or ffmpeg inside: it downloads them)
 $manifest = [ordered]@{

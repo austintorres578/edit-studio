@@ -460,6 +460,19 @@ studio-errors.log in the Edit Studio folder (**Show log file**). To watch what h
 If a banner says Edit Studio was updated while it was open, click **Restart now** (your work is saved), or close
 Edit Studio and open it again.
 
+## updates | Updating Edit Studio
+keywords: update, new version, upgrade, release, github, check for updates, undo update, version, what's new
+
+When a new version is out, a banner says so with a line about what changed. Click **Update now**: Edit Studio
+downloads it, puts it in place and restarts on its own. Your projects, library and settings aren't touched, and
+anything you were editing is saved first.
+
+- It checks when it opens and every few hours. To check now, open Help (`?`) and click **Check for updates** at the
+  bottom; that line also shows which version you have.
+- An update waits until exports and Claude runs have finished.
+- If the new version gives you trouble, **Undo last update** (same place) puts the previous one back.
+- If the update fails partway, nothing changes; you can **Try again**.
+
 ## log | Watch what's happening (live log)
 show: #logBtn
 keywords: log, activity, live, history, what happened, debug, watch, progress, claude doing, events

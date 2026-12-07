@@ -16,6 +16,11 @@ __pycache__/
 # this PC's own settings
 .claude/settings.local.json
 
+# an installed copy's update state (the dev copy never has these)
+update.json
+_update/
+.requirements-installed.txt
+
 # downloads from the YT Extractor
 yt-extractor/downloads/
 

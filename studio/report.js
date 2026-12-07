@@ -122,22 +122,146 @@ async function restartServer(btn) {
   btn.textContent = "Restarting…";
   if (S.editDirty) await saveEdit();
   if (S.dirty) await saveNotes();
+  let old = DIAG.version || {};                           // which server is running now, to see the new one come up
+  try { old = await (await _fetch("/api/version", { cache: "no-store" })).json(); } catch {}
   const r = await _fetch("/api/restart", { method: "POST" }).then((x) => x.json()).catch(() => ({ error: "the server didn't answer" }));
   if (r.error) { btn.disabled = false; btn.textContent = "Restart now"; return _setSaveState("Could not restart: " + r.error, "err"); }
-  const old = DIAG.version && DIAG.version.code;
   for (let i = 0; i < 80; i++) {                          // up to 20 s for the new copy to come up
     await new Promise((res) => setTimeout(res, 250));
     try {
       const v = await (await _fetch("/api/version", { cache: "no-store" })).json();
-      if (v.code !== old) return location.reload();
+      if (v.boot ? v.boot !== old.boot : v.code !== old.code) return location.reload();
     } catch {}
   }
   btn.textContent = "Close and reopen Edit Studio";
   _setSaveState("The server didn't come back: close Edit Studio and open it again", "err");
 }
 
+/* ---------- updates from GitHub Releases (studio_update.py) ---------- */
+const UPD = { last: null, offered: null, polling: false };
+async function checkUpdate(force) {
+  let u;
+  try { u = await (await _fetch("/api/update" + (force ? "?check=1" : ""), { cache: "no-store" })).json(); } catch { return null; }
+  if (!u || u.error && !u.current) return null;
+  UPD.last = u;
+  if (u.job && !u.job.done) { showUpdating(u.job); pollUpdate(); return u; }
+  if (u.available && UPD.offered !== u.latest.version && !DIAG.stale && localStorage.getItem("es-update-undone") !== u.latest.version) {
+    UPD.offered = u.latest.version;
+    offerUpdate(u);
+  }
+  return u;
+}
+function offerUpdate(u) {
+  const first = (u.latest.notes || "").split("\n").map((s) => s.trim()).find(Boolean) || "";
+  const go = el("button", "btn accent small", "Update now");
+  go.title = "Downloads " + u.latest.version + " and restarts Edit Studio. Your projects aren't touched.";
+  go.onclick = () => installUpdate(go);
+  const nodes = [el("span", null, "Edit Studio " + u.latest.version + " is out" + (first ? ": " + first.slice(0, 140) : "") + " (you have " + u.current + ")."), go];
+  if (u.latest.notes && u.latest.notes.trim() !== first) {
+    const what = el("button", "btn ghost small", "What's new");
+    what.onclick = () => updateNotes(u);
+    nodes.push(what);
+  }
+  banner(nodes);
+}
+function updateNotes(u) {
+  const box = el("div", "update-notes");
+  box.textContent = u.latest.notes;
+  modal("What's new in " + u.latest.version, [box], [["Close", "ghost"], ["Update now", "accent", () => { closeModal(); installUpdate(null); }]]);
+}
+async function installUpdate(btn) {
+  if (btn) { btn.disabled = true; btn.textContent = "Starting…"; }
+  if (typeof S !== "undefined") {
+    if (S.editDirty) await saveEdit();
+    if (S.dirty) await saveNotes();
+  }
+  const r = await _fetch("/api/update/install", { method: "POST" }).then((x) => x.json()).catch(() => ({ error: "the server didn't answer" }));
+  if (r.error) {
+    if (btn) { btn.disabled = false; btn.textContent = "Update now"; }
+    return _setSaveState("Could not update: " + r.error, "err");
+  }
+  showUpdating(r.job);
+  pollUpdate();
+}
+function showUpdating(j) {
+  const pct = j.pct && j.stage !== "Checking the new version" ? " " + j.pct + "%" : "";
+  banner([el("span", null, "Updating Edit Studio to " + j.version + ": " + j.stage + pct + "…  (keep working; it restarts when done)")]);
+}
+async function pollUpdate() {
+  if (UPD.polling) return;
+  UPD.polling = true;
+  try {
+    for (;;) {
+      await new Promise((res) => setTimeout(res, 800));
+      let u;
+      try { u = await (await _fetch("/api/update", { cache: "no-store" })).json(); } catch { continue; }
+      const j = u.job;
+      if (!j) return;
+      if (!j.done) { showUpdating(j); continue; }
+      if (j.ok) {
+        DIAG.stale = true;                                // the files changed on purpose: no "updated while open" banner
+        const b = el("button", "btn accent small", "Restart now");
+        b.onclick = () => restartServer(b);
+        banner([el("span", null, "Updated to " + j.version + ". Restarting Edit Studio…"), b]);
+        restartServer(b);
+      } else {
+        const again = el("button", "btn ghost small", "Try again");
+        again.onclick = () => installUpdate(again);
+        banner([el("span", null, "The update didn't work, so nothing changed: " + j.error), again]);
+      }
+      return;
+    }
+  } finally { UPD.polling = false; }
+}
+async function undoUpdate(btn) {
+  if (!confirm("Go back to " + UPD.last.undo + "? Edit Studio restarts (your projects aren't touched).")) return;
+  btn.disabled = true;
+  const r = await _fetch("/api/update/undo", { method: "POST" }).then((x) => x.json()).catch(() => ({ error: "the server didn't answer" }));
+  if (r.error) { btn.disabled = false; return _setSaveState("Could not undo the update: " + r.error, "err"); }
+  DIAG.stale = true;
+  // don't offer straight back what was just undone (Help's Update now still can)
+  if (UPD.last && UPD.last.latest) localStorage.setItem("es-update-undone", UPD.last.latest.version);
+  const b = el("button", "btn accent small", "Restart now");
+  b.onclick = () => restartServer(b);
+  banner([el("span", null, "Back to " + r.version + ". Restarting Edit Studio…"), b]);
+  restartServer(b);
+}
+// the line at the bottom of Help: which version this is, Check for updates, Undo
+function updateRow() {
+  const row = el("div", "help-trouble help-update");
+  const text = el("span", null, "Edit Studio");
+  row.appendChild(text);
+  const fill = (u) => {
+    while (row.children.length > 1) row.lastChild.remove();
+    if (!u) { text.textContent = "Edit Studio"; return; }
+    if (u.dev) { text.textContent = "Edit Studio (the development copy: it updates through git)"; return; }
+    text.textContent = "Edit Studio " + u.current + (u.available ? " · " + u.latest.version + " is out" : u.checked ? " · up to date" : "");
+    if (u.error && !u.available) text.title = u.error;
+    const b = el("button", "btn ghost small", u.available ? "Update now" : "Check for updates");
+    b.onclick = async () => {
+      if (u.available) { closeHelp(); return installUpdate(null); }
+      b.disabled = true; b.textContent = "Checking…";
+      const n = await checkUpdate(true);
+      fill(n);
+      if (n && !n.available) _setSaveState(n.error ? n.error : "Edit Studio is up to date (" + n.current + ")", n.error ? "err" : "ok");
+    };
+    row.appendChild(b);
+    if (u.undo) {
+      const x = el("button", "btn ghost small", "Undo last update");
+      x.title = "Go back to " + u.undo;
+      x.onclick = () => undoUpdate(x);
+      row.appendChild(x);
+    }
+  };
+  fill(UPD.last);
+  _fetch("/api/update", { cache: "no-store" }).then((r) => r.json()).then((u) => { UPD.last = u; fill(u); }).catch(() => {});
+  return row;
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   $("#saveState").addEventListener("click", () => { if ($("#saveState").classList.contains("err")) errorReport(); });
   checkVersion(false);
   setInterval(() => checkVersion(false), 120000);
+  setTimeout(() => checkUpdate(false), 12000);            // after the server's own first check
+  setInterval(() => checkUpdate(false), 30 * 60000);
 });
