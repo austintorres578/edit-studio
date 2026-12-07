@@ -200,7 +200,8 @@ function initHelp() {
     q.title = "Help with this tab";
     q.onclick = () => {
       const on = $(".tabs button.on");
-      openHelp(TAB_HELP[on && on.dataset.tab] || null);
+      const tab = on && on.dataset.tab;
+      openHelp(tab === "styles" && typeof LS !== "undefined" && LS.view === "lessons" ? "lessons" : TAB_HELP[tab] || null);
     };
     tabs.appendChild(q);
   }

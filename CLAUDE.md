@@ -29,6 +29,8 @@ youtube-edit skill. This app is for any other video.
 | `media/` | the app | files Alex attached to requests (references, B-roll to use) |
 | `renders/` | **you** | finished versions you make; the app lists them under Versions and plays them |
 | `exports/` | the server | what Export renders from the timeline |
+| `guides.json` | **the app only** | the styles and lessons switched on for this edit (see "Styles and lessons switched on for an edit") |
+| `lesson-checks.json` | **you** | scorecards from checking this video against a lesson (see Lessons) |
 
 ## edit.json (the timeline)
 
@@ -412,6 +414,78 @@ style's `MY-NOTES.md` (when there is one: it comes first, and what he says to le
 `style.json`, then do it the usual way (timeline changes in `edit.json`; graphics, animated
 captions and sound design through the skill into `renders/`). Pacing: cut pauses down to `pause_max` between words and
 hide new jump cuts with punch-ins where the style uses them. Make it Alex's video in that style, not a copy of theirs.
+
+## Lessons (learning what a tutorial teaches)
+
+A lesson is what a tutorial video *says*: its advice turned into rules Alex's videos are edited by (Styles are how a
+video is *cut*; a lesson is what to do). Lessons live in `<projects>/_lessons/<lesson>/` (the Styles tab, Lessons):
+
+| File | Who writes it | What it is |
+|---|---|---|
+| `videos/` | the app | the tutorials. **Study only**: never import them into a project or use their footage |
+| `analysis/<video>/transcript.txt` | the server | everything said, one line per sentence, `[m:ss]` at the start of each (`words.json` has every word's time) |
+| `analysis/<video>/sheet_NN.jpg`, `study.json` | the server | frames from the whole video, 5 across and 4 down per sheet, left to right then top to bottom: frame *i* (counting from 0 across all sheets) is at about `i × sheets.every` seconds |
+| `lesson.json` | the server **and you** | `name`; you add `summary` and `rules` |
+| `LESSON.md` | **you** | your write-up, for Alex to read in the app |
+
+**"Study its tutorial videos and write LESSON.md and the rules in lesson.json"**:
+1. Read every `transcript.txt` in full. Look through the sheets: tutorials *show* the important bits (on-screen text,
+   lists, before/after examples, settings, a finished Short), so read what's on screen too, and pull a frame at full
+   size where it matters (`ffmpeg -ss T -i videos/<file> -frames:v 1 frame.png`).
+2. Turn what it teaches into **rules**: specific, checkable instructions ("Show the payoff in the first 1.5 s, before
+   any intro", not "have a good hook"). Keep the numbers it gives (lengths, sizes, timings, counts). One idea per rule;
+   merge repeats; leave out the tutorial's own sponsor reads, self-promotion and filler.
+3. Write `lesson.json` (keep `name`, write it atomically):
+   `"summary"`: two or three sentences on what the tutorial teaches.
+   `"rules"`: `[{"id": "hook-1", "topic": "Hook", "rule": "…", "why": "…", "how": "…", "check": "…", "kind": "edit",
+   "at": [12.5, 80]}]` where `topic` groups them (Hook, Pacing, Captions, Text and graphics, Sound, Length and format,
+   Ending, Filming, Packaging…), `why` is the tutorial's reason in a sentence, `how` says how to do it **in Edit Studio**
+   (the `edit.json` fields, the app's buttons, or the youtube-edit skill for what the timeline can't do), `check` how
+   to tell whether a video already does it, `kind` is `edit` (something done in the edit) or `advice` (for Alex:
+   filming, thumbnails, titles, posting; the edit can't do it), and `at` the tutorial seconds where it's taught.
+4. Write `LESSON.md`: `# <name>`, the summary, then a `##` section per topic with its rules as bullets (rule, then why
+   in a few words, then the tutorial time as `(m:ss)`), then `## How Edit Studio does it` (which rules Claude can do on
+   the timeline, which go through a render, which are advice for Alex). Your own words: don't copy the tutorial's
+   script.
+5. Reply with a few lines: what it teaches and how many rules (edit / advice).
+
+**Check a project against a lesson** (a request with `lesson_check: "<lesson id>"`, from the app's **Check my video
+against it**): read the lesson's `lesson.json` rules and look at the video for each one (the timeline, the transcript,
+frames; the first seconds closely for hook rules). Then:
+1. Write the scorecard to the project's `lesson-checks.json` (create it; keep other lessons' entries; atomically):
+   `{"<lesson id>": {"checked": "<ISO time>", "score": "7 of 10", "rules": [{"id": "hook-1", "status": "pass|fail|na|advice",
+   "note": "Hook starts at 4.2 s: the payoff is at 9 s", "request": "r14"}]}}`. `advice` rules get `advice` with a
+   note for Alex; `na` when the rule doesn't apply to this video.
+2. For each `fail` an edit can fix, add a request to `review-notes.json` (tags `["Lesson"]`, `on: "edit"`, `from`/`to`
+   at the moment, text saying what to change and which rule, `lesson: "<lesson id>"`), and put its id in the
+   scorecard's `request`. **Don't make those changes yourself**: Alex picks which to do. Use the app's ids (`r` +
+   the next number).
+3. Mark the check request done with a reply like "7 of 10 rules met: 3 requests added (hook, captions, ending)".
+
+When Alex mentions a lesson by name in a request ("by the Shorts lesson", "what does the Shorts lesson say about
+music?"), read it from `<projects>/_lessons/` and answer or apply it; a question gets its answer in the reply.
+
+## Styles and lessons switched on for an edit
+
+Alex ticks styles and lessons per project (the Claude tab's **Edit by** bar, or **Use this style / lesson in …** in the
+Styles tab). They're kept in the project's `guides.json` (`{"styles": [ids], "lessons": [ids]}`, in the order he
+ticked them; the app writes it, don't), and the app adds the line "This edit uses the style … and the lesson …" with
+their folders to your instructions. Then:
+1. Before starting, read each one: a style's `MY-NOTES.md` first (what he says to leave out stays out), then
+   `STYLE.md` and `style.json` (`measured`, `apply`, `broll_profile`); a lesson's `lesson.json` rules (and `LESSON.md`).
+2. Do **every** request by them, not just ones that mention them: cut to the style's pace (`pause_max`, cuts a minute),
+   its punch-ins, captions, colour, music and B-roll habits; and do each lesson rule of `kind: "edit"` the way its
+   `how` says (hook, length, captions, ending…). `advice` rules are for Alex: mention any that matter in the reply.
+3. **A whole video** ("make the video from this footage", "edit this for me", "turn this into a Short"): build it
+   end to end by them. Choose and order the takes, cut the pauses, then add what the style and lessons call for
+   (punch-ins, captions, music, B-roll placeholders where the style's profile wants them, a hook and ending that
+   meet the lesson's rules). Then check the result against each lesson's `check`s and fix what fails before you
+   finish. Reply with what you did per style and lesson, and anything you couldn't (e.g. B-roll he needs to film).
+4. Styles say how it's cut; lessons say what to do. Where they disagree, the lesson wins on content (the hook, the
+   length, what's said first) and the style on look (caption style, colour, punch-in size); between two styles or two
+   lessons, the one ticked first wins. A request's own words beat all of them; say in its reply when you went
+   against one.
+5. Make it Alex's video in that style, not a copy of the references or the tutorial.
 
 ## Changing the app itself
 

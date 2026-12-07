@@ -99,6 +99,7 @@
     <div class="tab hidden" id="tab-notes">
       <div class="claude-run hidden" id="claudeRun"></div>
       <div class="claude-pick" id="claudePick" title="Which Claude does your requests, and how hard it thinks. Applies from the next Ask Claude, in every project."></div>
+      <div class="guides hidden" id="guidesBar"></div>
       <form class="composer" id="composer" autocomplete="off">
         <div class="when">
           <input id="noteFrom" class="t from" title="From (edit to change)">
@@ -158,7 +159,12 @@
     </div>
 
     <div class="tab hidden" id="tab-styles">
+      <div class="seg sty-mode" id="styMode">
+        <button data-view="styles" class="on" title="How other people's videos are edited: their pace, cuts, captions, colour">Styles</button>
+        <button data-view="lessons" title="What a tutorial teaches, turned into rules Claude edits your videos by">Lessons</button>
+      </div>
       <div class="keypanel" id="stylesPanel"></div>
+      <div class="keypanel hidden" id="lessonsPanel"></div>
     </div>
   </aside>
 </main>
@@ -246,6 +252,8 @@
 <script src="/text.js"></script>
 <script src="/frame.js"></script>
 <script src="/styles.js"></script>
+<script src="/lessons.js"></script>
+<script src="/guides.js"></script>
 <script src="/assets.js"></script>
 <script src="/help.js"></script>
 <script src="/activity.js"></script>

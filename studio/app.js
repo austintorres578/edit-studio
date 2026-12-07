@@ -1639,6 +1639,7 @@ async function poll() {
   S.claude = st.claude || null;
   renderClaude(S.claude);
   if (typeof stylesClaude === "function") stylesClaude(st.claude_live || []);
+  if (typeof lessonsPoll === "function") { lessonsPoll(st.lesson_jobs || []); lessonsClaude(st.claude_live || []); }
   for (const j of S.jobs) {
     if (j.status !== "done" && j.status !== "error") continue;
     if (S.seenJobs.has(j.id)) continue;
@@ -2473,8 +2474,9 @@ function setSaveState(text, cls) {
 function showTab(name) {
   $$(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
   ["media", "assets", "clip", "notes", "renders", "transcript", "key", "styles"].forEach((t) => $("#tab-" + t).classList.toggle("hidden", t !== name));
-  if (name === "styles") loadStyles();
+  if (name === "styles") { if (typeof LS !== "undefined" && LS.view === "lessons") loadLessons(); else loadStyles(); }
   if (name === "assets") loadAssets();
+  if (name === "notes" && typeof loadGuides === "function") loadGuides();
   if (name === "transcript") { S.wordIdx = -2; tick(true); }
   if (name === "renders" && S.project) renderHistory($("#historyList"));
 }
@@ -2512,6 +2514,11 @@ function initDrops() {
       $("#dropHint").textContent = "sound effects, music, B-roll, reaction pictures: reusable in every project";
       return;
     }
+    if (toStyle(e) && typeof LS !== "undefined" && LS.view === "lessons") {
+      $("#dropTitle").textContent = "Drop to learn what it teaches";
+      $("#dropHint").textContent = "a tutorial video for this lesson (studied only, never put on the timeline)";
+      return;
+    }
     if (toStyle(e)) {
       $("#dropTitle").textContent = "Drop to study how it's edited";
       $("#dropHint").textContent = "a reference video for this style (studied only, never put on the timeline)";
@@ -2529,6 +2536,7 @@ function initDrops() {
     zone.classList.add("hidden");
     if (typeof FR !== "undefined" && FR.open) addFrameMedia(e.dataTransfer.files);
     else if (toAssets(e)) addAssets(e.dataTransfer.files);
+    else if (toStyle(e) && typeof LS !== "undefined" && LS.view === "lessons") addLessonVideos(e.dataTransfer.files);
     else if (toStyle(e)) addReferences(e.dataTransfer.files);
     else if (toNotes(e) && S.project) { pause(); addPendingFiles(e.dataTransfer.files); }
     else importFiles(e.dataTransfer.files);
@@ -2697,6 +2705,7 @@ async function loadProject() {
   renderJobs();
   updateUndo();
   resetComposer();
+  if (typeof loadGuides === "function") { GD.open = false; loadGuides(); }   // guides.js: the styles and lessons this edit uses
   if (typeof maybeStartTour === "function") maybeStartTour();   // help.js (absent if an older server is still running)
   afterEdit(false);
   ensureTranscripts();

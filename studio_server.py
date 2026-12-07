@@ -66,6 +66,7 @@ BROWSER_AUDIO = {".mp3", ".m4a", ".aac", ".wav", ".ogg", ".oga", ".opus", ".flac
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 APP_FILES = {"/": "index.html", "/index.html": "index.html", "/app.css": "app.css", "/app.js": "app.js", "/key.js": "key.js", "/engine.js": "engine.js",
              "/inspector.js": "inspector.js", "/text.js": "text.js", "/frame.js": "frame.js", "/styles.js": "styles.js",
+             "/lessons.js": "lessons.js", "/guides.js": "guides.js",
              "/assets.js": "assets.js", "/voice.js": "voice.js",
              "/help.js": "help.js", "/help.md": "help.md", "/report.js": "report.js",
              "/activity.js": "activity.js", "/log": "log.html", "/log.js": "log.js",
@@ -602,6 +603,8 @@ def public_job(j):
     out["item"] = j["args"].get("item")
     if j["kind"] == "style":
         out["args_style"], out["args_ref"] = j["args"].get("style"), j["args"].get("ref")
+    if j["kind"] == "lesson":
+        out["args_lesson"], out["args_video"], out["args_url"] = j["args"].get("lesson"), j["args"].get("video"), j["args"].get("url")
     return out
 
 
@@ -630,6 +633,8 @@ def job_worker():
                 job["result"] = export_job(p, job)
             elif job["kind"] == "style":
                 style_job(job)
+            elif job["kind"] == "lesson":
+                lesson_job(job)
             job["status"], job["progress"] = "done", 1.0
             res = job.get("result") if isinstance(job.get("result"), dict) else {}
             activity("job", "done", "Finished: %s (%.1f s)%s" % (job["label"], time.time() - job["started"],
@@ -826,6 +831,7 @@ def list_styles():
     root = styles_dir()
     out = []
     jobs = jobs_for(root.name)
+    used = project_guides()["styles"] if PROJECT else []
     for d in sorted(root.iterdir() if root.is_dir() else [], key=lambda x: x.name.lower()):
         if not d.is_dir() or d.name.startswith("."):
             continue
@@ -848,7 +854,7 @@ def list_styles():
         notes, mine = d / "STYLE.md", d / MY_NOTES
         out.append({"id": d.name, "name": doc.get("name") or d.name, "folder": str(d), "doc": doc, "refs": refs,
                     "summary": styles.describe(doc), "study": notes.read_text(encoding="utf-8") if notes.is_file() else "",
-                    "mine": mine.read_text(encoding="utf-8") if mine.is_file() else ""})
+                    "mine": mine.read_text(encoding="utf-8") if mine.is_file() else "", "use": d.name in used})
     return out
 
 
@@ -919,7 +925,238 @@ def style_job(job):
     styles.aggregate(d)
 
 
-STOPPABLE = ("style",)                                          # a stopped study leaves nothing half-written that matters
+# ---------- lessons: what a tutorial teaches, studied so Claude edits by its rules ----------
+# A lesson is a folder in <projects>/_lessons/<id>/: videos/ (the tutorials: study only), analysis/<video>/ (words.json,
+# transcript.txt with times, sheet_NN.jpg frames, study.json), lesson.json (name; Claude adds summary and rules) and
+# LESSON.md (Claude's write-up). In a project: guides.json {"styles": [ids], "lessons": [ids]} (the styles and lessons
+# switched on for this edit: Claude does every request there by them) and lesson-checks.json (Claude's scorecards from
+# "Check my video against it").
+LESSON_FILE, LESSON_MD = "lesson.json", "LESSON.md"
+PROJECT_GUIDES, LESSON_CHECKS = "guides.json", "lesson-checks.json"
+VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"}
+SHEET_COLS, SHEET_ROWS = 5, 4
+
+
+def lessons_dir():
+    return PROJECTS / "_lessons"
+
+
+def lesson_folder(name):
+    d = (lessons_dir() / styles.slug(name)).resolve()
+    d.relative_to(lessons_dir().resolve())
+    return d
+
+
+def lesson_or_fail(name):
+    d = lesson_folder(name or "")
+    if not (d / LESSON_FILE).is_file():
+        raise ValueError("no lesson %r" % d.name)
+    return d
+
+
+def new_lesson(name):
+    root = lessons_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    base, k = styles.slug(name), 1
+    d = root / base
+    while d.exists():
+        k += 1
+        d = root / ("%s-%d" % (base, k))
+    (d / "videos").mkdir(parents=True)
+    write_json(d / LESSON_FILE, {"name": name.strip() or d.name, "created": now_iso(), "summary": "", "rules": []})
+    activity("server", "lesson", "New lesson: " + (name.strip() or d.name))
+    return d.name
+
+
+def project_guides(p=None):
+    """The styles and lessons switched on for a project: {"styles": [ids], "lessons": [ids]}, in the order switched on."""
+    p = p or PROJECT
+    doc = (read_json(p / PROJECT_GUIDES) if p else None) or {}
+    return {k: [x for x in doc.get(k) or [] if isinstance(x, str)] for k in ("styles", "lessons")}
+
+
+def project_lessons(p=None):
+    return project_guides(p)["lessons"]
+
+
+def guide_use(kind, gid, on):
+    """Switch a style or lesson on or off for the open project."""
+    if kind not in ("style", "lesson"):
+        raise ValueError("kind must be style or lesson")
+    root = styles_dir() if kind == "style" else lessons_dir()
+    d = root / str(gid or "")
+    if not gid or "/" in gid or "\\" in gid or gid.startswith(".") or not d.is_dir():
+        raise ValueError("no such %s: %s" % (kind, gid))
+    g = project_guides()
+    key = kind + "s"
+    g[key] = [x for x in g[key] if x != d.name] + ([d.name] if on else [])
+    write_json(PROJECT / PROJECT_GUIDES, g)
+    doc = read_json(d / ("style.json" if kind == "style" else LESSON_FILE)) or {}
+    activity("app", kind, ("Using the %s %s in this edit" if on else "Stopped using the %s %s in this edit") % (kind, doc.get("name") or d.name))
+    return g
+
+
+def list_guides():
+    """Every style and lesson, light (for the Claude tab's checkboxes): ready = studied enough to edit by."""
+    g = project_guides() if PROJECT else {"styles": [], "lessons": []}
+    out = {"styles": [], "lessons": []}
+    for kind, root, doc_name in (("styles", styles_dir(), "style.json"), ("lessons", lessons_dir(), LESSON_FILE)):
+        for d in sorted(root.iterdir() if root.is_dir() else [], key=lambda x: x.name.lower()):
+            if not d.is_dir() or d.name.startswith(".") or not (d / doc_name).is_file():
+                continue
+            doc = read_json(d / doc_name) or {}
+            ready = ((d / "STYLE.md").is_file() or bool(doc.get("measured")) or (d / MY_NOTES).is_file()) if kind == "styles" \
+                else ((d / LESSON_MD).is_file() or bool(doc.get("rules")))
+            out[kind].append({"id": d.name, "name": doc.get("name") or d.name, "ready": ready, "use": d.name in g[kind],
+                              "rules": len(doc.get("rules") or []) if kind == "lessons" else None})
+    return out
+
+
+def list_lessons():
+    root = lessons_dir()
+    jobs = jobs_for(root.name)
+    follow = project_lessons() if PROJECT else []
+    checks = (read_json(PROJECT / LESSON_CHECKS) or {}) if PROJECT else {}
+    out = []
+    for d in sorted(root.iterdir() if root.is_dir() else [], key=lambda x: x.name.lower()):
+        if not d.is_dir() or d.name.startswith(".") or not (d / LESSON_FILE).is_file():
+            continue
+        doc = read_json(d / LESSON_FILE) or {"name": d.name}
+        mine = [j for j in jobs if j.get("args_lesson") == d.name]
+        vids = []
+        for f in sorted((d / "videos").glob("*")) if (d / "videos").is_dir() else []:
+            if not f.is_file() or f.suffix.lower() not in VIDEO_EXTS:
+                continue                                         # a download still in pieces (.part, .ytdl)
+            meta = read_json(d / "analysis" / f.stem / "study.json")
+            job = next((j for j in reversed(mine) if j.get("args_video") == f.name), None)
+            status = (job["status"] if job and job["status"] in ("queued", "running", "error", "stopped") else None) or ("ready" if meta else "new")
+            vids.append({"file": "videos/" + f.name, "name": f.stem, "status": status, "job": job["id"] if job else None,
+                         "progress": job["progress"] if job else None, "message": job["message"] if job else "", "meta": meta})
+        for j in mine:                                           # a link still downloading: no file to list yet
+            if j.get("args_url") and not j.get("args_video") and j["status"] in ("queued", "running", "error", "stopped"):
+                vids.append({"file": None, "name": j["args_url"], "status": j["status"], "job": j["id"], "progress": j["progress"],
+                             "message": j["message"], "meta": None, "url": True})
+        md = d / LESSON_MD
+        out.append({"id": d.name, "name": doc.get("name") or d.name, "folder": str(d), "doc": doc, "videos": vids,
+                    "study": md.read_text(encoding="utf-8") if md.is_file() else "",
+                    "follow": d.name in follow, "check": checks.get(d.name)})
+    return out
+
+
+def lesson_link(d, url):
+    url = str(url or "").strip()
+    if not re.match(r"https?://\S+$", url):
+        raise ValueError("paste a full link (https://…)")
+    return add_job("lesson", lessons_dir(), "Download " + url[:60], lesson=d.name, url=url)
+
+
+def download_video(url, folder: Path, job):
+    """A tutorial from a link, with yt-dlp (720p at most), into the lesson's videos/; returns its file name."""
+    folder.mkdir(parents=True, exist_ok=True)
+    py = su.python_exe()
+    cmd = [py, "-m", "yt_dlp", "--no-playlist", "--newline", "-f", "bv*[height<=720]+ba/b[height<=720]/b",
+           "--merge-output-format", "mp4", "--restrict-filenames", "-o", str(folder / "%(title).70s.%(ext)s"),
+           "--print", "after_move:filepath", url]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True,
+                            encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+    last, path = [], None
+    for line in proc.stdout:
+        line = line.strip()
+        m = re.search(r"\[download\]\s+([\d.]+)%", line)
+        if m:
+            job["progress"] = min(0.1, float(m.group(1)) / 1000)
+            job["message"] = "downloading " + m.group(1) + "%"
+        elif line and Path(line).suffix.lower() in VIDEO_EXTS and Path(line).is_file():
+            path = Path(line)
+        if line:
+            last = (last + [line])[-6:]
+    proc.wait()
+    styles.step(job, "downloaded")
+    if proc.returncode or not path:
+        raise RuntimeError("couldn't download it: " + " / ".join(last)[-400:])
+    return path.name
+
+
+def transcript_text(words):
+    """The words as lines with their time ([m:ss]), a new line at a sentence end, a pause or ~30 words."""
+    lines, cur, start = [], [], None
+    for i, w in enumerate(words):
+        if start is None:
+            start = w["start"]
+        cur.append(w["text"])
+        gap = (words[i + 1]["start"] - w["end"]) if i + 1 < len(words) else 9
+        if re.search(r"[.!?]$", w["text"]) or gap > 0.9 or len(cur) >= 30:
+            lines.append("[%d:%02d] %s" % (int(start // 60), int(start % 60), " ".join(cur)))
+            cur, start = [], None
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+def lesson_sheets(f: Path, a: Path, duration):
+    """Frames from the whole video as contact sheets (5 x 4, left to right, top to bottom), at most ~200 frames."""
+    every = max(3, math.ceil((duration or 60) / 200))
+    for old in a.glob("sheet_*.jpg"):
+        old.unlink()
+    run_ffmpeg(["-i", str(f), "-vf", "fps=1/%d,scale=320:-2,tile=%dx%d" % (every, SHEET_COLS, SHEET_ROWS),
+                "-fps_mode", "vfr", "-q:v", "4", str(a / "sheet_%02d.jpg")])
+    return {"every": every, "cols": SHEET_COLS, "rows": SHEET_ROWS, "files": sorted(x.name for x in a.glob("sheet_*.jpg"))}
+
+
+def lesson_job(job):
+    d = lesson_folder(job["args"]["lesson"])
+    if job["args"].get("url") and not job["args"].get("video"):
+        styles.step(job, "downloading")
+        job["args"]["video"] = download_video(job["args"]["url"], d / "videos", job)
+        job["label"] = "Study " + job["args"]["video"]
+    f = d / "videos" / job["args"]["video"]
+    a = d / "analysis" / f.stem
+    a.mkdir(parents=True, exist_ok=True)
+    info = probe(f)
+    styles.step(job, "transcribing")
+    words = read_json(a / "words.json")
+    if words is None:
+        words = []
+        if info["has_audio"]:
+            def progress(fr, msg):
+                styles.step(job, "transcribing: " + msg)
+                job["progress"] = 0.1 + 0.65 * fr
+            words = transcribe_media(f, a, progress)
+        write_json(a / "words.json", words)
+    (a / "transcript.txt").write_text(transcript_text(words), encoding="utf-8")
+    job["progress"] = 0.8
+    sheets = {"files": []}
+    if info["has_video"]:
+        styles.step(job, "frames")
+        sheets = lesson_sheets(f, a, info["duration"])
+    styles.step(job, "saving")
+    write_json(a / "study.json", {"video": "videos/" + f.name, "duration": info["duration"], "width": info["width"],
+                                  "height": info["height"], "words": len(words), "transcript": "transcript.txt",
+                                  "sheets": sheets, "studied": time.strftime("%Y-%m-%d %H:%M")})
+
+
+def guides_line(folder):
+    """For a request run: the styles and lessons switched on for this project, so every request is done by them."""
+    g = project_guides(Path(folder))
+    styles_on, lessons_on = [], []
+    for i in g["styles"]:
+        d = styles_dir() / i
+        if (d / "style.json").is_file():
+            styles_on.append("\"%s\" (%s)" % ((read_json(d / "style.json") or {}).get("name") or i, d))
+    for i in g["lessons"]:
+        d = lessons_dir() / i
+        if (d / LESSON_FILE).is_file():
+            lessons_on.append("\"%s\" (%s)" % ((read_json(d / LESSON_FILE) or {}).get("name") or i, d))
+    if not styles_on and not lessons_on:
+        return ""
+    parts = []
+    if styles_on:
+        parts.append("the style%s %s" % ("" if len(styles_on) == 1 else "s", ", ".join(styles_on)))
+    if lessons_on:
+        parts.append("the lesson%s %s" % ("" if len(lessons_on) == 1 else "s", ", ".join(lessons_on)))
+    return (" This edit uses %s: read them first and do every request by them (CLAUDE.md, Styles and lessons switched on "
+            "for an edit)." % " and ".join(parts))
+
+
+STOPPABLE = ("style", "lesson")                                 # a stopped study leaves nothing half-written that matters
 CHILD_NAMES = ("ffmpeg.exe", "ffprobe.exe", "python.exe", "pythonw.exe", "cmd.exe", "node.exe")
 
 
@@ -2300,6 +2537,7 @@ class Handler(BaseHTTPRequestHandler):
             "renders": renders_in(PROJECT),
             "jobs": jobs_for(PROJECT.name),
             "style_jobs": jobs_for(styles_dir().name),
+            "lesson_jobs": jobs_for(lessons_dir().name),
             "claude": runs_for(PROJECT),
             "claude_live": [public_run(r) for r in list(_runs.values()) if r["status"] in ("queued", "running")],
         }
@@ -2355,6 +2593,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"boot": BOOT, "last": _act_seq[0], "events": ev[-1500:], "file": str(ACTIVITY_LOG),
                                    "project": PROJECT.name if PROJECT else None, "server": {"started": STARTED, "code": CODE_VERSION},
                                    "jobs": [public_job(j) for j in list(_jobs.values()) if j["status"] in ("queued", "running")]})
+        if path == "/api/lessons":   # lessons belong to no project (a project only follows them)
+            return self.send_json({"lessons": list_lessons(), "folder": str(lessons_dir()), "project": PROJECT.name if PROJECT else None})
+        if path.startswith("/l/"):
+            f = self.lesson_file(path[3:])
+            return self.send_ranged_file(f) if f else self.send_error_text(404, "not found")
         if PROJECT is None:
             if path == "/api/project":
                 return self.send_json({"pick": True})
@@ -2401,6 +2644,8 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/f/"):
             f = self.project_file(path[3:])
             return self.send_ranged_file(f) if f else self.send_error_text(404, "not found")
+        if path == "/api/guides":
+            return self.send_json(list_guides())
         if path == "/api/styles":
             return self.send_json({"styles": list_styles(), "folder": str(styles_dir())})
         if path == "/api/claude-status":
@@ -2411,6 +2656,19 @@ class Handler(BaseHTTPRequestHandler):
             f = self.style_file(path[3:])
             return self.send_ranged_file(f) if f else self.send_error_text(404, "not found")
         self.send_error_text(404, "not found")
+
+    def lesson_file(self, rel):
+        """A file inside the lessons folder (tutorial videos, frame sheets), refusing anything outside it."""
+        rel = unquote(rel or "").replace("\\", "/")
+        if not rel or rel.startswith("/") or ".." in rel.split("/"):
+            return None
+        root = lessons_dir().resolve()
+        p = (root / rel).resolve()
+        try:
+            p.relative_to(root)
+        except ValueError:
+            return None
+        return p if p.is_file() else None
 
     def style_file(self, rel):
         """A file inside the styles folder (reference videos, contact sheets), refusing anything outside it."""
@@ -2538,6 +2796,72 @@ class Handler(BaseHTTPRequestHandler):
                 name = (styles.read_json(d / "style.json") or {}).get("name") or d.name
                 return self.send_json({"ready": True, "run": public_run(ask_claude("study", d.name, d, "Study the style " + name,
                                                                                     style_name=name))})
+            if path == "/api/claude-ask" and self.read_body_json_once().get("kind") == "lesson":
+                d = lesson_or_fail(self.read_body_json_once().get("lesson"))
+                st = claude_status()
+                if not st["ready"]:
+                    return self.send_json(st)
+                name = (read_json(d / LESSON_FILE) or {}).get("name") or d.name
+                return self.send_json({"ready": True, "run": public_run(ask_claude("lesson", d.name, d, "Study the lesson " + name,
+                                                                                    lesson_name=name))})
+            if path == "/api/lesson-new":
+                return self.send_json({"id": new_lesson(str(self.read_body_json().get("name") or "New lesson"))})
+            if path == "/api/lesson-import":
+                q = parse_qs(url.query)
+                d = lesson_or_fail(q.get("lesson", [""])[0])
+                (d / "videos").mkdir(exist_ok=True)
+                target = unique_path(d / "videos", safe_name(q.get("name", ["tutorial.mp4"])[0]))
+                if target.suffix.lower() not in VIDEO_EXTS:
+                    raise ValueError("lessons learn from videos (.mp4, .mov, .mkv, .webm)")
+                self.receive_upload(target)
+                activity("app", "lesson", "Added %s to the lesson %s" % (target.name, d.name))
+                return self.send_json(public_job(add_job("lesson", lessons_dir(), "Study " + target.name, lesson=d.name, video=target.name)))
+            if path == "/api/lesson-link":
+                q = self.read_body_json()
+                return self.send_json(public_job(lesson_link(lesson_or_fail(q.get("lesson")), q.get("url"))))
+            if path == "/api/lesson-analyze":
+                q = self.read_body_json()
+                d = lesson_or_fail(q.get("lesson"))
+                f = (d / "videos" / safe_name(q.get("video") or "")).resolve()
+                f.relative_to((d / "videos").resolve())
+                if not f.is_file():
+                    raise ValueError("that video isn't in the lesson any more")
+                shutil.rmtree(d / "analysis" / f.stem, ignore_errors=True)       # a fresh transcript and frames
+                return self.send_json(public_job(add_job("lesson", lessons_dir(), "Study " + f.name, lesson=d.name, video=f.name)))
+            if path == "/api/lesson-remove-video":
+                q = self.read_body_json()
+                d = lesson_or_fail(q.get("lesson"))
+                f = (d / "videos" / safe_name(q.get("video") or "")).resolve()
+                f.relative_to((d / "videos").resolve())
+                if f.is_file():
+                    f.unlink()
+                shutil.rmtree(d / "analysis" / f.stem, ignore_errors=True)
+                return self.send_json({"ok": True})
+            if path == "/api/lesson-save":
+                q = self.read_body_json()
+                d = lesson_or_fail(q.get("lesson"))
+                doc = read_json(d / LESSON_FILE) or {}
+                if str(q.get("name") or "").strip():
+                    doc["name"] = str(q["name"]).strip()[:80]
+                write_json(d / LESSON_FILE, doc)
+                return self.send_json({"ok": True})
+            if path == "/api/lesson-delete":
+                d = lesson_or_fail(self.read_body_json().get("lesson"))
+                busy = [j["label"] for j in list(_jobs.values()) if j["kind"] == "lesson" and j["args"].get("lesson") == d.name
+                        and j["status"] in ("queued", "running")]
+                busy += [r["label"] for r in list(_runs.values()) if r["kind"] == "lesson" and r["folder"] == str(d)
+                         and r["status"] in ("queued", "running")]
+                if busy:
+                    raise ValueError("it's still being studied (%s): stop that first" % ", ".join(busy[:2]))
+                name = (read_json(d / LESSON_FILE) or {}).get("name") or d.name
+                delete_to_bin(d)
+                activity("server", "lesson", "Deleted the lesson %s (to the Recycle Bin)" % name)
+                return self.send_json({"ok": True})
+            if path == "/api/lesson-reveal":
+                d = lesson_folder(self.read_body_json().get("lesson") or "")
+                if sys.platform == "win32":
+                    subprocess.Popen(["explorer", str(d if d.is_dir() else lessons_dir())])
+                return self.send_json({"ok": True})
             if path == "/api/claude-stop":
                 return self.send_json(stop_run(str(self.read_body_json().get("id") or "")))
             if path == "/api/claude-settings":
@@ -2613,6 +2937,9 @@ class Handler(BaseHTTPRequestHandler):
                                                                                     "Requests in " + PROJECT.name))})
             if path == "/api/style-grade":
                 return self.send_json({"grades": style_grade(self.read_body_json().get("style") or "")})
+            if path == "/api/guide-use":
+                q = self.read_body_json()
+                return self.send_json(guide_use(q.get("kind"), q.get("id"), bool(q.get("on"))))
             if path == "/api/import":
                 return self.send_json(self.import_upload(parse_qs(url.query)))
             if path == "/api/asset-from-project":
@@ -2866,12 +3193,15 @@ def claude_prompt(run):
                 if (Path(run["folder"]) / MY_NOTES).is_file() else "")
         return ("Edit Studio style \"%s\" (%s): study its reference videos and write STYLE.md, following %s\\CLAUDE.md (Styles).%s"
                 % (run["style_name"], run["folder"], HERE, mine))
+    if run["kind"] == "lesson":
+        return ("Edit Studio lesson \"%s\" (%s): study its tutorial videos and write LESSON.md and the rules in lesson.json, "
+                "following %s\\CLAUDE.md (Lessons)." % (run["lesson_name"], run["folder"], HERE))
     notes = read_json(Path(run["folder"]) / NOTES_FILE) or {}
     n = sum(1 for x in notes.get("notes") or [] if x.get("status") != "done")
     if not n:
         return None
-    return ("Edit Studio project \"%s\" (%s): make the %d open request%s in review-notes.json, following %s\\CLAUDE.md."
-            % (run["project"], run["folder"], n, "" if n == 1 else "s", HERE))
+    return ("Edit Studio project \"%s\" (%s): make the %d open request%s in review-notes.json, following %s\\CLAUDE.md.%s"
+            % (run["project"], run["folder"], n, "" if n == 1 else "s", HERE, guides_line(run["folder"])))
 
 
 def ask_claude(kind, project, folder, label, **extra):
@@ -3152,12 +3482,15 @@ def claude_once(run, prompt):
     # auto: Claude Code's own safety check approves the routine steps and refuses risky ones; nobody is there to
     # ask, so anything that would need asking is refused (it says so in the log) rather than waiting forever
     # the model and effort chosen on the Ask Claude tab when this run was asked for
+    for d in (styles_dir(), lessons_dir()):                   # --add-dir needs folders that exist
+        d.mkdir(parents=True, exist_ok=True)
     cmd = [claude_exe(), "-p", "--model", run.get("model") or CLAUDE_DEFAULTS["model"]]
     if run.get("effort"):
         cmd += ["--effort", run["effort"]]
     cmd += ["--output-format", "stream-json", "--verbose", "--permission-mode", "auto",
             "--permission-prompts", "none", "--add-dir", run["folder"], "--add-dir", str(PROJECTS),
-            "--add-dir", str(styles_dir()), "-n", "Edit Studio: " + run["label"], "--append-system-prompt", CLAUDE_ALONE]
+            "--add-dir", str(styles_dir()), "--add-dir", str(lessons_dir()), "-n", "Edit Studio: " + run["label"],
+            "--append-system-prompt", CLAUDE_ALONE]
     try:
         proc = subprocess.Popen(cmd, cwd=str(HERE), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW)

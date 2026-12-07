@@ -397,6 +397,45 @@ A style learns how someone else edits from their videos, then edits yours the sa
 To get rid of a style, pick it and click **Delete style**. Its copies of the reference videos, its measurements and
 Claude's study go to the Recycle Bin; projects keep what you already applied.
 
+For what a tutorial *says* (rather than how it's edited), use a lesson: [[lessons]].
+
+To have Claude edit *everything* in a project this way (a whole video included), tick the style: [[edit-by]].
+
+## edit-by | Pick the styles and lessons for an edit
+tab: notes
+show: #guidesBar
+keywords: edit by, use, enable, toggle, tick, checkbox, style, lesson, whole video, generate, make the video, auto edit
+
+Each project can use any styles and lessons you've made. Claude then does every request in it by them: one small
+change, or a whole video ("make the video from this footage", "turn this into a Short").
+
+1. In the **Claude tab**, find **Edit by** above the request box and click **Choose** (or **Change**).
+2. Tick the styles (how it's cut) and lessons (what to do) you want. A lesson shows how many rules it has; anything
+   **not studied yet** gives Claude less to go on, so study it first.
+3. Ask Claude as usual. To remove one, click the **×** on it.
+
+You can also tick **Use this style in …** or **Use this lesson in …** on a style or lesson in the **Styles** tab;
+it's the same setting. Each project keeps its own choice. Where a lesson and a style disagree, the lesson wins on
+what to do (the hook, the length) and the style on how it looks (captions, colour); your request's own words beat both.
+
+## lessons | Learn from a tutorial (Lessons)
+tab: styles
+show: #styMode
+keywords: lesson, tutorial, learn, teach, rules, advice, course, how to, youtube shorts, tips, check, score, scorecard, follow
+
+A lesson learns what a tutorial video teaches (for example "how to make good YouTube Shorts") and turns it into rules
+Claude edits your videos by. Styles copy how a video is edited; lessons follow what a video says.
+
+1. In the **Styles** tab, switch the toggle at the top to **Lessons** and click **+ New lesson**.
+2. Drop the tutorial video on the tab, click **+ Add video**, or **+ Add from a link** and paste a YouTube link (it's downloaded in 720p). It's only studied, never put in your edit.
+3. Edit Studio transcribes everything that's said (**Transcript**) and takes frames from the whole video (**Frames**), so on-screen examples count too. **Stop** stops it; **Study again** redoes it.
+4. Click **Ask Claude to study it**. Claude reads and watches all of it and writes **What it teaches**: each rule, why it matters, and how Edit Studio does it (hover **How in Edit Studio**). Click a time to watch the tutorial where it says it. Rules marked **Advice for you** are about filming or the idea itself, not the edit.
+5. With a project open, tick **Use this lesson in …** (or tick it in the Claude tab's **Edit by** bar) and every request you send is done by its rules. See [[edit-by]].
+6. Click **Check my video against it**. Claude goes rule by rule, gives the video a score, and adds a request (tagged Lesson) for each rule it misses. It doesn't change anything yet: delete the requests you don't want, then **Ask Claude to fix all**.
+7. Questions about a lesson ("what did it say about hooks?") go in a request like anything else; Claude reads the lesson to answer.
+
+**Delete lesson** sends its tutorial copies, transcripts, frames and rules to the Recycle Bin.
+
 ## export | Export for YouTube, Premiere or Resolve
 show: #exportBtn
 keywords: render, save, mp4, output, upload, youtube, premiere, resolve, xml, finish

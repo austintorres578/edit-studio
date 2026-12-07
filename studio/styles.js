@@ -149,6 +149,7 @@ function renderStyles() {
       "cut, music under the voice. Then Apply does the same to this video. Their footage is only studied: none of it goes into your edit."));
     return;
   }
+  if (S.project && typeof useBox === "function") box.appendChild(useBox("style", s));
 
   // your notes
   sect(box, "What I like about this style");
