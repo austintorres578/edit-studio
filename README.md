@@ -1,0 +1,38 @@
+# Edit Studio
+
+A local video editor for Windows, with Ask Claude for the edits you'd rather describe than do by hand.
+
+## Install (for friends)
+
+This repo is private, so you need an invite first: the owner adds you under **Settings → Collaborators**, and you
+accept the email from GitHub. (Or they can just send you the zip.)
+
+1. Under **Releases** (on the right of this page), open the latest release and download **EditStudio.zip**.
+2. Right-click the zip and choose **Extract All**, then double-click **Install.bat** in the extracted folder.
+3. Type `y` and press Enter. It downloads Python, ffmpeg and the packages it needs (about 1 GB).
+
+The README inside the zip has the details. To update later, download the newer zip and run Install.bat again: it keeps
+your projects.
+
+## Publishing a new version
+
+Double-click **Publish Release.bat** and type a line about what changed. It:
+
+1. commits your changes and pushes them here,
+2. builds `release\EditStudio.zip` (the installer, the app and the Claude skills; never `~\.edit-studio`, which holds
+   your stock-footage keys),
+3. creates a release named by date (`v2026.12.07`, then `v2026.12.07-2` for a second one that day) with the zip
+   attached.
+
+To only build the zip without publishing: `powershell -File release\make_release.ps1 -NoUpload`.
+
+## What's where
+
+| | |
+|---|---|
+| `studio_server.py`, `studio/` | the app (Python server on port 4290 + the web UI) |
+| `studio_cli.py`, `studio_merge.py` | the commands Claude uses to edit, and the merge that lets you edit while it works |
+| `CLAUDE.md` | instructions for Claude when it works on a project |
+| `release/` | the installer kit and the release script |
+| `usb-kit/` | the older USB-drive kit maker (copies Python and ffmpeg too, for offline installs) |
+| `yt-extractor/` | a separate small YouTube download tool |
