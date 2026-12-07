@@ -156,7 +156,11 @@ function offerUpdate(u) {
   const go = el("button", "btn accent small", "Update now");
   go.title = "Downloads " + u.latest.version + " and restarts Edit Studio. Your projects aren't touched.";
   go.onclick = () => installUpdate(go);
-  const nodes = [el("span", null, "Edit Studio " + u.latest.version + " is out" + (first ? ": " + first.slice(0, 140) : "") + " (you have " + u.current + ")."), go];
+  const msg = el("span", null, "New update available");
+  msg.style.fontWeight = "600";
+  const what1 = el("span", "update-what", first ? first.slice(0, 140) : "");
+  msg.title = u.latest.version + " (you have " + u.current + ")";
+  const nodes = [msg, what1, go];
   if (u.latest.notes && u.latest.notes.trim() !== first) {
     const what = el("button", "btn ghost small", "What's new");
     what.onclick = () => updateNotes(u);
@@ -235,7 +239,7 @@ function updateRow() {
     while (row.children.length > 1) row.lastChild.remove();
     if (!u) { text.textContent = "Edit Studio"; return; }
     if (u.dev) { text.textContent = "Edit Studio (the development copy: it updates through git)"; return; }
-    text.textContent = "Edit Studio " + u.current + (u.available ? " · " + u.latest.version + " is out" : u.checked ? " · up to date" : "");
+    text.textContent = "Edit Studio " + u.current + (u.available ? " · new update available" : u.checked ? " · up to date" : "");
     if (u.error && !u.available) text.title = u.error;
     const b = el("button", "btn ghost small", u.available ? "Update now" : "Check for updates");
     b.onclick = async () => {
@@ -258,8 +262,160 @@ function updateRow() {
   return row;
 }
 
+/* ---------- the owner's Publish update (only in the development copy: studio_dev.py) ---------- */
+const DEV = { last: null, open: false, timer: null };
+async function devStatus() {
+  try { return await (await _fetch("/api/dev", { cache: "no-store" })).json(); } catch { return null; }
+}
+async function refreshDev() {
+  const d = await devStatus();
+  if (!d || !d.dev) return;
+  DEV.last = d;
+  let chip = $("#devBtn");
+  if (!chip) {
+    chip = el("button", "dev-chip", "");
+    chip.id = "devBtn";
+    chip.onclick = openPublish;
+    $("#jobsState").before(chip);
+  }
+  const n = (d.changed || []).length;
+  const running = d.job && !d.job.done;
+  chip.className = "dev-chip" + (running ? " busy" : d.set_aside ? " aside" : n ? " ahead" : "");
+  chip.textContent = running ? d.job.label + "…" : d.set_aside ? "Published version (changes set aside)" :
+    n ? "Not published: " + n + (n === 1 ? " change" : " changes") : "Published " + (d.latest || "");
+  chip.title = n ? "Your copy has changes your friends don't have yet. Click to publish them (or put back the published version)."
+    : "Your copy is the same as the version your friends have. Click for publishing and older versions.";
+  const showing = !$("#modal").classList.contains("hidden") && $("#modalTitle").textContent === "Publish update";
+  DEV.open = DEV.open && showing;                         // closed with Esc or a click outside: stay closed
+  if (DEV.open) renderPublish(d);
+  else if (running) { clearTimeout(DEV.timer); DEV.timer = setTimeout(refreshDev, 2000); }
+}
+function openPublish() {
+  renderPublish(DEV.last);
+  DEV.open = true;
+  refreshDev();
+}
+function renderPublish(d) {
+  if (!d) return;
+  const busy = d.job && !d.job.done;
+  const n = (d.changed || []).length;
+  const body = [];
+  if (d.error) body.push(el("p", "dev-warn", d.error));
+  if (d.publish && !d.publish.can) body.push(el("p", "dev-warn", "Publishing needs your GitHub sign-in: " + (d.publish.why || "not signed in")));
+  else if (d.publish) body.push(el("p", "key-hint", "Signed in to GitHub as " + d.publish.who + ". Friends get what you publish as New update available."));
+  if (d.set_aside) {
+    body.push(el("p", null, "Your changes from " + d.set_aside.when + " are set aside, so this copy is " + d.set_aside.to + ", the version everyone has."));
+    const back = el("button", "btn accent small", "Bring my changes back");
+    back.onclick = () => devAction("/api/dev/bring-back", {}, back, true);
+    body.push(back);
+  } else if (n) {
+    body.push(el("h4", "dev-h", "Changes your friends don't have yet (" + n + ")"));
+    const list = el("div", "dev-files");
+    list.textContent = d.changed.slice(0, 40).join("\n") + (n > 40 ? "\n…and " + (n - 40) + " more" : "");
+    body.push(list);
+    // Claude's suggestion: taken into the box once, when it arrives
+    const sug = d.suggest;
+    if (sug && !sug.running && sug.text && DEV.tookSuggest !== sug.started) {
+      DEV.tookSuggest = sug.started;
+      DEV.notes = sug.text;
+    }
+    const head = el("div", "dev-row");
+    head.appendChild(el("h4", "dev-h dev-grow", "What's new (friends see this)"));
+    const write = el("button", "btn ghost small", sug && sug.running ? "Claude is reading your changes…" : DEV.notes ? "Write it again" : "Write it for me");
+    write.title = "Claude reads everything that changed since the last version and writes the message: a title for the banner, then New, Improved and Fixed. Edit it before you publish.";
+    write.disabled = busy || !!(sug && sug.running);
+    write.onclick = () => {
+      if (DEV.notes && !confirm("Replace what's in the box with a new message from Claude?")) return;
+      devAction("/api/dev/suggest", {}, write);
+    };
+    head.appendChild(write);
+    body.push(head);
+    if (sug && sug.error) body.push(el("p", "dev-warn", "Claude couldn't write it: " + sug.error));
+    const notes = el("textarea", "ins-text dev-notes");
+    notes.id = "devNotes";
+    notes.placeholder = "Line 1: a short title, shown in the update banner (e.g. Faster exports and a fix for crashes on import).\n\nThen the details, shown under What's new:\nNew:\n- …\nFixed:\n- …\n\nOr click Write it for me.";
+    notes.value = DEV.notes || "";
+    const preview = el("p", "key-hint dev-preview");
+    const showPreview = () => {
+      const first = (notes.value.split("\n").map((s) => s.trim()).find(Boolean) || "").slice(0, 140);
+      preview.textContent = first ? "In the banner: New update available · " + first : "";
+    };
+    notes.oninput = () => { DEV.notes = notes.value; showPreview(); };
+    showPreview();
+    body.push(notes, preview);
+    const row = el("div", "dev-row");
+    const pub = el("button", "btn accent small", "Publish update");
+    pub.disabled = busy || !(d.publish && d.publish.can);
+    pub.onclick = () => devAction("/api/dev/publish", { notes: notes.value }, pub);
+    const put = el("button", "btn ghost small", "Put back the published version");
+    put.title = "Sets your changes aside (nothing is deleted) and runs what your friends have. Bring my changes back undoes it.";
+    put.disabled = busy;
+    put.onclick = () => {
+      if (confirm("Set your " + n + " changes aside and go back to " + d.latest + "? Nothing is deleted: Bring my changes back puts them back. Edit Studio restarts."))
+        devAction("/api/dev/set-aside", {}, put, true);
+    };
+    row.append(pub, put);
+    body.push(row);
+  } else {
+    body.push(el("p", null, "Your copy is " + (d.latest || "the published version") + ", the same as your friends'. Nothing to publish."));
+  }
+  if ((d.older || []).length && !d.set_aside) {
+    body.push(el("h4", "dev-h", "Go back to an older version for everyone"));
+    body.push(el("p", "key-hint", "Publishes that version again as a new update, so everyone's Update now takes it. Projects aren't touched. Your own copy keeps its code (it then shows as not published)."));
+    const row = el("div", "dev-row");
+    const pick = el("select", "dev-pick");
+    d.older.forEach((o) => { const op = el("option", null, o.tag + "  (" + o.date + ")"); op.value = o.tag; pick.appendChild(op); });
+    const why = el("input", "ins-text dev-why");
+    why.placeholder = "Why (optional, friends see it)";
+    const go = el("button", "btn ghost small", "Go back for everyone");
+    go.disabled = busy || !(d.publish && d.publish.can);
+    go.onclick = () => {
+      if (confirm("Publish " + pick.value + " again as the newest version? Everyone gets it as New update available."))
+        devAction("/api/dev/republish", { tag: pick.value, reason: why.value }, go);
+    };
+    row.append(pick, why, go);
+    body.push(row);
+  }
+  if (d.job) {
+    body.push(el("h4", "dev-h", d.job.label + (busy ? "…" : d.job.ok ? ": done" : ": failed")));
+    const out = el("div", "dev-log");
+    out.textContent = d.job.lines.slice(-14).join("\n");
+    body.push(out);
+    if (d.job.ok && d.job.url) {
+      const a = el("a", null, "Open the release on GitHub");
+      a.href = d.job.url; a.target = "_blank";
+      body.push(a);
+    }
+  }
+  const keepNotes = document.activeElement && document.activeElement.id === "devNotes";
+  modal("Publish update", body, [["Close", "ghost", () => { DEV.open = false; closeModal(); }]]);
+  if (keepNotes) { const t = $("#devNotes"); t.focus(); t.selectionStart = t.selectionEnd = t.value.length; }
+  clearTimeout(DEV.timer);
+  if (busy || (d.suggest && d.suggest.running)) DEV.timer = setTimeout(refreshDev, 1500);
+}
+async function devAction(url, body, btn, restart) {
+  btn.disabled = true;
+  const r = await _fetch(url, { method: "POST", body: JSON.stringify(body) }).then((x) => x.json()).catch(() => ({ error: "the server didn't answer" }));
+  if (r.error) { btn.disabled = false; return _setSaveState(r.error, "err"); }
+  if (url.endsWith("/publish")) DEV.notes = "";
+  DEV.last = r;
+  renderPublish(r);
+  refreshDev();
+  if (restart) {                                          // the code on disk changed: run it
+    DEV.open = false;
+    closeModal();
+    DIAG.stale = true;
+    const b = el("button", "btn accent small", "Restart now");
+    b.onclick = () => restartServer(b);
+    banner([el("span", null, (url.endsWith("set-aside") ? "Changes set aside" : "Changes back") + ". Restarting Edit Studio…"), b]);
+    restartServer(b);
+  }
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   $("#saveState").addEventListener("click", () => { if ($("#saveState").classList.contains("err")) errorReport(); });
+  refreshDev();
+  setInterval(() => { if (!DEV.open) refreshDev(); }, 60000);
   checkVersion(false);
   setInterval(() => checkVersion(false), 120000);
   setTimeout(() => checkUpdate(false), 12000);            // after the server's own first check

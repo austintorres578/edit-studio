@@ -473,6 +473,19 @@ anything you were editing is saved first.
 - If the new version gives you trouble, **Undo last update** (same place) puts the previous one back.
 - If the update fails partway, nothing changes; you can **Try again**.
 
+**Publishing (only on the copy Edit Studio is made from).** The note at the top (**Not published: 3 changes** or
+**Published v…**) opens **Publish update**: the files your friends don't have yet, the message they'll see and
+**Publish update**. It only works with the GitHub sign-in that owns the repo.
+
+- **Write it for me** has Claude read everything that changed and write the message: a short title (the first line,
+  shown in the banner) and the details under New, Improved and Fixed (shown under What's new). Edit it as you like
+  before publishing; the line under the box shows how the banner will read.
+
+- **Put back the published version** sets your changes aside (nothing is deleted) so you run what everyone runs;
+  **Bring my changes back** returns them.
+- **Go back to an older version for everyone** publishes an older version again as the newest update. Projects are
+  never touched by updates: they're in their own folder, and each keeps its own saved versions.
+
 ## log | Watch what's happening (live log)
 show: #logBtn
 keywords: log, activity, live, history, what happened, debug, watch, progress, claude doing, events

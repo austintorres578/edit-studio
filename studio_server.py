@@ -47,6 +47,7 @@ import interchange  # noqa: E402  (timeline export for Premiere / Resolve: inter
 import styles  # noqa: E402  (styles learnt from other people's videos: styles.py)
 import studio_merge as sm  # noqa: E402  (the app's and Claude's saves merged clip by clip: studio_merge.py)
 import studio_update as su  # noqa: E402  (updates from GitHub Releases: studio_update.py)
+import studio_dev as sd  # noqa: E402  (the owner's Publish update, only in the git checkout: studio_dev.py)
 
 PORT = 4290
 HERE = Path(__file__).resolve().parent
@@ -89,7 +90,7 @@ NPX = shutil.which("npx") or "npx"
 # ---------- problems: the error log, the report, knowing when this server is out of date ----------
 ERROR_LOG = HERE / "studio-errors.log"      # what went wrong, server and app side (studio-server.log is the raw output)
 SERVER_LOG = HERE / "studio-server.log"
-CODE_FILES = ("studio_server.py", "grade.py", "interchange.py", "styles.py", "broll_finder.py", "studio_merge.py", "studio_update.py")   # loaded once: changing them needs a restart
+CODE_FILES = ("studio_server.py", "grade.py", "interchange.py", "styles.py", "broll_finder.py", "studio_merge.py", "studio_update.py", "studio_dev.py")   # loaded once: changing them needs a restart
 STARTED = time.strftime("%Y-%m-%d %H:%M:%S")
 _restart_args = []
 
@@ -2337,6 +2338,8 @@ class Handler(BaseHTTPRequestHandler):
             if parse_qs(urlparse(self.path).query).get("check"):
                 su.check(force=True)
             return self.send_json(su.status())
+        if path == "/api/dev":
+            return self.send_json(sd.status())
         if path == "/api/assets":
             return self.send_json(list_assets())
         if path == "/api/broll-keys":
@@ -2469,6 +2472,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(su.status())
             if path == "/api/update/undo":
                 return self.send_json({"ok": True, "version": su.undo(server_busy)})
+            if path in ("/api/dev/publish", "/api/dev/republish", "/api/dev/set-aside", "/api/dev/bring-back", "/api/dev/suggest"):
+                q = self.read_body_json()
+                if path == "/api/dev/suggest":
+                    sd.start_suggest(claude_exe(), claude_settings()["model"])
+                elif path == "/api/dev/publish":
+                    sd.publish(q.get("notes"))
+                elif path == "/api/dev/republish":
+                    sd.republish(str(q.get("tag") or ""), q.get("reason"))
+                elif path == "/api/dev/set-aside":
+                    sd.set_aside()
+                else:
+                    sd.bring_back()
+                return self.send_json(sd.status())
             if path == "/api/asset-import":
                 q = parse_qs(url.query)
                 target = unique_path(asset_category(q.get("category", ["Other"])[0]), q.get("name", ["file"])[0])
@@ -3380,6 +3396,7 @@ def main():
     threading.Thread(target=watch_project, daemon=True).start()
     threading.Thread(target=run_worker, daemon=True).start()
     su.log = lambda message, level="info": activity("server", "update", message, level)
+    sd.log = lambda message, level="info": activity("server", "publish", message, level)
     threading.Thread(target=su.background, daemon=True).start()
     StudioHTTPServer.allow_reuse_address = sys.platform != "win32"
     httpd = None

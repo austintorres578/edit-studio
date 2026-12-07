@@ -19,7 +19,12 @@ git checkout) never updates itself: it updates through git.
 
 ## Publishing a new version
 
-Double-click **Publish Release.bat** and type a line about what changed. It:
+In the app (on this checkout only, signed in to GitHub as the repo owner), click the **Not published: N changes**
+note at the top, type a line about what changed and click **Publish update**. The same panel can **Put back the
+published version** (sets your changes aside) and **Go back to an older version for everyone** (republishes an older
+release as the newest one: `make_release.ps1 -FromTag vX`).
+
+Or double-click **Publish Release.bat** and type a line about what changed. Either way it:
 
 1. commits your changes and pushes them here,
 2. builds `release\EditStudio.zip` (the installer, the app and the Claude skills; never `~\.edit-studio`, which holds
