@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Edit Studio</title>
+<link rel="icon" type="image/png" href="/icon.png">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="brand">Edit <em>Studio</em></div>
+  <button class="project" id="projectName" title="Switch or start a project">…</button>
+  <div class="seg" id="modeToggle">
+    <button data-mode="edit" class="on" title="The timeline you are editing">Edit</button>
+    <button data-mode="render" title="Watch an export or a version Claude made">Watch</button>
+  </div>
+  <div class="tools edit-only">
+    <button class="icon" id="undoBtn" title="Undo (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M12.5 8c-2.65 0-5.05 1-6.9 2.6L2 7v9h9l-3.62-3.62A7.95 7.95 0 0 1 12.5 10c3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 10.53 17.15 8 12.5 8z"/></svg></button>
+    <button class="icon" id="redoBtn" title="Redo (Ctrl+Shift+Z)"><svg viewBox="0 0 24 24"><path d="M18.4 10.6C16.55 9 14.15 8 11.5 8c-4.65 0-8.58 2.53-9.96 6.72l2.36.78A8 8 0 0 1 11.5 10c1.95 0 3.73.72 5.12 1.88L13 15.5h9v-9l-3.6 4.1z"/></svg></button>
+  </div>
+  <div class="spacer"></div>
+  <div class="jobs" id="jobsState"></div>
+  <div class="save-state" id="saveState"></div>
+  <button class="btn ghost" id="sendBtn" title="Claude Code does your open requests in the background (follow along in the Ask Claude tab)">Ask Claude</button>
+  <button class="btn accent edit-only" id="exportBtn">Export</button>
+</header>
+
+<div class="banner hidden" id="banner"></div>
+
+<main class="main">
+  <section class="stage">
+    <div class="player" id="player">
+      <div class="screen" id="screen">
+        <div class="program" id="program"></div>
+        <video id="vidRender" class="hidden" preload="auto" playsinline></video>
+        <div class="empty-screen hidden" id="emptyScreen">
+          <div class="big">Drop a video here</div>
+          <div>or <button class="linklike" id="emptyImport">choose files</button>. It lands on the timeline when it is ready.</div>
+        </div>
+      </div>
+      <button class="bigplay" id="bigPlay" aria-label="Play">
+        <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+      </button>
+      <div class="badge-original hidden" id="renderBadge"></div>
+    </div>
+
+    <div class="controls">
+      <button class="icon" id="playBtn" title="Play / pause (Space)">
+        <svg class="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+        <svg class="i-pause" viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>
+      </button>
+      <button class="txt" id="back5" title="Back 5 s (J)">−5</button>
+      <button class="txt" id="fwd5" title="Forward 5 s (L)">+5</button>
+      <button class="txt" id="framePrev" title="Previous frame (←)">‹ fr</button>
+      <button class="txt" id="frameNext" title="Next frame (→)">fr ›</button>
+      <div class="time"><b id="timeNow">0:00.0</b> / <span id="timeDur">0:00.0</span></div>
+      <div class="onscreen" id="onscreenChips"></div>
+      <div class="spacer"></div>
+      <select id="speed" title="Playback speed">
+        <option value="0.5">0.5×</option>
+        <option value="1" selected>1×</option>
+        <option value="1.5">1.5×</option>
+        <option value="2">2×</option>
+      </select>
+    </div>
+  </section>
+
+  <aside class="side">
+    <nav class="tabs">
+      <button data-tab="media" class="on">Media <span class="count" id="mediaCount">0</span></button>
+      <button data-tab="assets" title="Your sound effects, music, B-roll and reaction pictures, reusable in every project">Library</button>
+      <button data-tab="clip" title="Speed, volume, fades, transitions, zoom, colour, text">Clip</button>
+      <button data-tab="notes">Ask Claude <span class="count" id="notesCount">0</span></button>
+      <button data-tab="renders">Versions <span class="count" id="rendersCount">0</span></button>
+      <button data-tab="transcript">Transcript</button>
+      <button data-tab="key" title="Green screen: put yourself somewhere else">Green screen</button>
+      <button data-tab="styles" title="Learn how other people edit their videos, then edit yours the same way">Styles</button>
+    </nav>
+
+    <div class="tab" id="tab-media">
+      <div class="bin-head">
+        <button class="btn accent small" id="importBtn">+ Import</button>
+        <span class="hint">or drop video, music and images anywhere</span>
+      </div>
+      <input type="file" id="importInput" multiple hidden accept="video/*,audio/*,image/*,.mkv,.mov,.avi,.m4v,.wav,.flac">
+      <div class="bin" id="bin"></div>
+    </div>
+
+    <div class="tab hidden" id="tab-assets">
+      <div class="keypanel" id="assetsPanel"></div>
+    </div>
+
+    <div class="tab hidden" id="tab-clip">
+      <div class="inspector" id="inspector"></div>
+    </div>
+
+    <div class="tab hidden" id="tab-notes">
+      <div class="claude-run hidden" id="claudeRun"></div>
+      <div class="claude-pick" id="claudePick" title="Which Claude does your requests, and how hard it thinks. Applies from the next Ask Claude, in every project."></div>
+      <form class="composer" id="composer" autocomplete="off">
+        <div class="when">
+          <input id="noteFrom" class="t from" title="From (edit to change)">
+          <span>to</span>
+          <input id="noteTo" class="t" placeholder="end" title="Optional range end">
+          <button type="button" class="mini" id="toNow" title="Set 'to' to the playhead">now</button>
+          <div class="spacer"></div>
+          <span class="hint">Enter to save · Shift+Enter new line</span>
+        </div>
+        <textarea id="noteText" placeholder="What should Claude do here?  e.g. &quot;tighten the pauses&quot;, &quot;add captions&quot;, &quot;B-roll of a city here&quot;  (press N anywhere)"></textarea>
+        <div class="attach" id="attachBox"></div>
+        <div class="chips" id="tagChips"></div>
+        <div class="files" id="pendingFiles"></div>
+        <div class="files" id="pendingLinks"></div>
+        <div class="linkrow hidden" id="linkRow">
+          <input id="linkUrl" class="url" placeholder="https://youtube.com/watch?v=…  (or paste a link anywhere)">
+          <div class="linkuse">
+            <span>use</span>
+            <input id="linkFrom" class="t" placeholder="from" title="Where the clip starts in that video (optional, e.g. 1:23)">
+            <span>to</span>
+            <input id="linkTo" class="t" placeholder="to" title="Where it ends (optional)">
+            <div class="spacer"></div>
+            <button type="button" class="mini" id="linkAdd">Add link</button>
+          </div>
+        </div>
+        <div class="composer-foot">
+          <button type="button" class="btn ghost small" id="attachBtn" title="Attach a reference: B-roll, audio, images... (or drop files on this panel)">+ Attach file</button>
+          <button type="button" class="btn ghost small" id="linkBtn" title="Link a video or page to take footage from">+ Link</button>
+          <button type="button" class="btn ghost small" id="frameBtn" title="Take the frame at this request's time and move, resize or rotate what's on it, to show Claude exactly what you mean (F)">✎ Edit frame</button>
+          <input type="file" id="fileInput" multiple hidden>
+          <div class="spacer"></div>
+          <button type="button" class="btn ghost small" id="noteCancel">Clear</button>
+          <button type="submit" class="btn accent small">Add request</button>
+        </div>
+      </form>
+
+      <div class="filter seg small" id="noteFilter">
+        <button data-f="open" class="on">Open</button>
+        <button data-f="done">Done</button>
+        <button data-f="all">All</button>
+      </div>
+      <ul class="notes" id="notesList"></ul>
+    </div>
+
+    <div class="tab hidden" id="tab-renders">
+      <div class="renders" id="rendersList"></div>
+      <div class="ins-sect">Timeline history</div>
+      <div class="history" id="historyList"></div>
+    </div>
+
+    <div class="tab hidden" id="tab-transcript">
+      <div class="transcript" id="transcript"></div>
+    </div>
+
+    <div class="tab hidden" id="tab-key">
+      <div class="keypanel" id="keyPanel"></div>
+    </div>
+
+    <div class="tab hidden" id="tab-styles">
+      <div class="keypanel" id="stylesPanel"></div>
+    </div>
+  </aside>
+</main>
+
+<section class="timeline" id="timeline">
+  <div class="tl-head">
+    <b>Timeline</b>
+    <div class="tl-tools edit-only">
+      <button class="txt" id="splitBtn" title="Split at the playhead (S)">✂ Split</button>
+      <button class="txt" id="deleteBtn" title="Delete the selected clip (Delete)">Delete</button>
+      <button class="txt" id="keyBtn" title="Remove the selected clip's green screen and choose a background">▣ Green screen</button>
+      <button class="txt" id="textBtn" title="Add a title at the playhead (T)">T+ Text</button>
+      <label class="gain hidden" id="gainBox" title="Music volume">vol <input type="range" id="gainRange" min="-40" max="0" step="1"> <span id="gainVal"></span></label>
+    </div>
+    <div class="version-bar hidden" id="versionBar"></div>
+    <div class="sel-info" id="selInfo"></div>
+    <div class="spacer"></div>
+    <button class="txt" id="keysBtn" title="Keyboard shortcuts (?)">⌨ Keys</button>
+    <div class="zoom-box" title="Zoom the timeline: Ctrl + scroll (or pinch) over it zooms where the mouse is, scroll moves left and right">
+      <span class="zoom-lbl">Zoom</span>
+      <button class="txt" id="zoomOut" title="Zoom out (−)">−</button>
+      <input type="range" id="zoomRange" min="0" max="1000" step="1" value="0" aria-label="Timeline zoom">
+      <button class="txt" id="zoomIn" title="Zoom in (+)">+</button>
+      <button class="txt" id="zoomClip" title="Zoom to the selected clip, or around the playhead (Z)">⤢ Clip</button>
+      <button class="txt" id="zoomFit" title="Show the whole video (Shift+Z)">Fit</button>
+    </div>
+  </div>
+  <div class="tl-body">
+    <div class="tl-labels" id="laneLabels"></div>
+    <div class="tl-scroll" id="tlScroll">
+      <div class="tl-content" id="tlContent">
+        <div class="ruler" id="ruler"></div>
+        <div class="lanes" id="lanes"></div>
+        <div class="insert-mark hidden" id="insertMark"></div>
+        <div class="snap-mark hidden" id="snapMark"></div>
+        <div class="playhead" id="playhead"><div class="knob"></div></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="tooltip hidden" id="tooltip"></div>
+
+<div class="dropzone hidden" id="dropzone">
+  <div><span id="dropTitle">Drop to import</span><small id="dropHint">into this project</small></div>
+</div>
+<input type="file" id="noteFileInput" multiple hidden>
+
+<div class="picker hidden" id="picker">
+  <div class="picker-card">
+    <div class="picker-head">
+      <img src="/icon.png" alt="" class="picker-logo">
+      <div>
+        <h2>Edit Studio</h2>
+        <div class="picker-sub" id="pickerSub">Your projects</div>
+      </div>
+      <div class="spacer"></div>
+      <button class="btn ghost small hidden" id="closeProjectBtn">Close project</button>
+      <button class="btn ghost small" id="pickerClose" title="Back to the project you have open (Esc)">Back</button>
+    </div>
+    <form class="picker-new" id="pickerNew" autocomplete="off">
+      <input id="newName" placeholder="New project name, e.g. Vlog 12">
+      <button class="btn accent small" type="submit">New project</button>
+    </form>
+    <div class="picker-drop">…or drop a video anywhere to start a project with it.</div>
+    <div class="picker-list" id="pickerList"></div>
+  </div>
+</div>
+
+<div class="modal hidden" id="modal">
+  <div class="modal-card">
+    <h3 id="modalTitle"></h3>
+    <div id="modalBody"></div>
+    <div class="modal-foot" id="modalFoot"></div>
+  </div>
+</div>
+
+<svg width="0" height="0" style="position:absolute"><defs id="lookDefs"></defs></svg>
+<script src="/key.js"></script>
+<script src="/app.js"></script>
+<script src="/report.js"></script>
+<script src="/engine.js"></script>
+<script src="/inspector.js"></script>
+<script src="/voice.js"></script>
+<script src="/text.js"></script>
+<script src="/frame.js"></script>
+<script src="/styles.js"></script>
+<script src="/assets.js"></script>
+<script src="/help.js"></script>
+<script src="/activity.js"></script>
+<script>
+  // a server started before an update can't serve the newer scripts: say so (report.js does this once it loads)
+  addEventListener("load", () => {
+    if (typeof checkVersion !== "function" && typeof banner === "function")
+      banner([document.createTextNode("Edit Studio was updated while it was open, so some things won't work. Close Edit Studio and open it again to finish updating.")]);
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,24 @@
+# Edit Studio: what never goes to GitHub
+
+# logs and history from using the app on this PC (what you clicked, Claude's transcripts)
+studio-activity*.jsonl
+studio-errors.log
+studio-server.log
+claude-runs/
+
+# scratch and caches
+_work/
+__pycache__/
+*.pyc
+*.tmp
+*.lock
+
+# this PC's own settings
+.claude/settings.local.json
+
+# downloads from the YT Extractor
+yt-extractor/downloads/
+
+# release builds (Publish Release.bat makes these; they go to GitHub Releases, not the code)
+release/build/
+release/*.zip

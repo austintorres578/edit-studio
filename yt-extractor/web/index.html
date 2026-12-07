@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>YT Extractor</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23ff3d3d'/><path d='M12 9v14l11-7z' fill='white'/></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"><svg viewBox="0 0 32 32"><rect width="32" height="32" rx="8"/><path d="M12 9v14l11-7z"/></svg></span>
+      <span>YT Extractor</span>
+    </div>
+    <button class="ghost small" id="folderBtn" title="Open the downloads folder">Open downloads folder</button>
+  </header>
+
+  <main>
+    <section class="hero">
+      <h1>Paste a YouTube link</h1>
+      <p class="sub">Save the video as MP4, or just its audio. Files go to your downloads folder on this PC.</p>
+      <form id="urlForm" class="url-bar" autocomplete="off">
+        <input id="url" type="url" placeholder="https://www.youtube.com/watch?v=…" required spellcheck="false">
+        <button type="button" class="ghost" id="pasteBtn" title="Paste from clipboard">Paste</button>
+        <button type="submit" class="primary" id="fetchBtn">Get video</button>
+      </form>
+      <p class="msg error" id="urlError" hidden></p>
+    </section>
+
+    <section class="card" id="videoCard" hidden>
+      <div class="video">
+        <div class="thumb">
+          <img id="thumb" alt="">
+          <span class="dur" id="duration"></span>
+        </div>
+        <div class="meta">
+          <h2 id="title"></h2>
+          <p class="muted" id="channel"></p>
+
+          <div class="field">
+            <span class="label">Format</span>
+            <div class="seg" role="radiogroup" id="kindSeg">
+              <button type="button" role="radio" data-kind="video" aria-checked="true">Video MP4</button>
+              <button type="button" role="radio" data-kind="mp3" aria-checked="false">Audio MP3</button>
+              <button type="button" role="radio" data-kind="m4a" aria-checked="false">Audio M4A</button>
+            </div>
+          </div>
+
+          <div class="field" id="qualityField">
+            <label class="label" for="quality">Quality</label>
+            <select id="quality"></select>
+          </div>
+
+          <div class="field">
+            <label class="check"><input type="checkbox" id="clipToggle"> Only part of it</label>
+            <div class="clip" id="clipFields" hidden>
+              <input id="start" placeholder="Start 0:00" inputmode="numeric">
+              <span class="muted">to</span>
+              <input id="end" placeholder="End (blank = to the end)" inputmode="numeric">
+            </div>
+          </div>
+
+          <div class="actions">
+            <button class="primary big" id="downloadBtn">Download</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="progress" id="progress" hidden>
+        <div class="bar"><div class="fill" id="fill"></div></div>
+        <div class="progress-row">
+          <span id="progressText">Starting…</span>
+          <button class="ghost small" id="cancelBtn">Cancel</button>
+        </div>
+      </div>
+
+      <p class="msg error" id="dlError" hidden></p>
+
+      <div class="done" id="done" hidden>
+        <div class="player" id="player"></div>
+        <div class="done-row">
+          <span class="ok">✓ Saved <b id="doneName"></b></span>
+          <span class="done-actions">
+            <a class="ghost small btn" id="saveLink" download>Save a copy…</a>
+            <button class="ghost small" id="revealBtn">Show in folder</button>
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <section class="files">
+      <div class="files-head">
+        <h3>Downloaded</h3>
+        <span class="muted small-text" id="folderPath"></span>
+      </div>
+      <ul id="fileList"></ul>
+      <p class="muted empty" id="noFiles">Nothing yet.</p>
+    </section>
+  </main>
+
+  <footer>
+    <span>Only download videos you own or have permission to use.</span>
+    <button class="link" id="quitBtn">Stop server</button>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

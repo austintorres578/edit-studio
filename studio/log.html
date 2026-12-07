@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Edit Studio log</title>
+<link rel="icon" type="image/png" href="/icon.png">
+<style>
+  :root {
+    --bg: #0b0b0c; --panel: #131315; --panel-2: #1a1a1d; --line: #26262b; --line-2: #33333a;
+    --text: #ececef; --muted: #8d8d96; --dim: #5d5d66; --accent: #e0566f;
+    --app: #6aa8ff; --server: #9a9aa6; --job: #3ecf8e; --claude: #e8a33c; --warn: #e8b86a; --err: #ff6b7d;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 13px/1.45 "Segoe UI", system-ui, sans-serif; display: flex; flex-direction: column; }
+  button, input { font: inherit; color: inherit; }
+  header { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+  header h1 { font-size: 14px; margin: 0; font-weight: 700; }
+  header h1 em { color: var(--accent); font-family: Georgia, serif; font-weight: 400; }
+  .live { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+  .live::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--job); box-shadow: 0 0 0 3px rgba(62,207,142,.18); }
+  .live.paused::before { background: var(--warn); box-shadow: none; }
+  .live.off::before { background: var(--err); box-shadow: none; }
+  .meta { color: var(--dim); font-size: 12px; margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .jobs { display: flex; flex-direction: column; gap: 4px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .jobs:empty { display: none; }
+  .job { display: grid; grid-template-columns: minmax(0, 1fr) 140px 44px; gap: 10px; align-items: center; font-size: 12px; }
+  .job .what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .job .what small { color: var(--dim); margin-left: 6px; }
+  .bar { height: 6px; border-radius: 3px; background: var(--line-2); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--job); }
+  .job .pct { font: 11px var(--mono); color: var(--muted); text-align: right; }
+  .tools { display: flex; align-items: center; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .tools input[type=search] { flex: 1 1 180px; min-width: 120px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--bg); }
+  .chip { padding: 4px 10px; border-radius: 20px; border: 1px solid var(--line-2); background: transparent; cursor: pointer; font-size: 12px; color: var(--dim); }
+  .chip.on { color: var(--text); border-color: var(--muted); background: var(--panel-2); }
+  .chip[data-src].on::before { content: "●"; margin-right: 5px; color: var(--c); }
+  .btn { padding: 4px 10px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--panel-2); cursor: pointer; font-size: 12px; }
+  .btn:hover, .chip:hover { border-color: var(--muted); }
+  .sep { width: 1px; height: 20px; background: var(--line-2); margin: 0 2px; }
+  .list { flex: 1; overflow: auto; padding: 4px 0 30px; font-family: var(--mono); font-size: 12px; }
+  .row { display: grid; grid-template-columns: 64px 62px minmax(0, 1fr); gap: 10px; padding: 3px 14px; cursor: default; border-left: 2px solid transparent; }
+  .row:hover { background: var(--panel); }
+  .row.has { cursor: pointer; }
+  .row .t { color: var(--dim); }
+  .row .s { font-weight: 600; color: var(--c); }
+  .row .m { white-space: pre-wrap; word-break: break-word; }
+  .row .m .cat { color: var(--dim); margin-right: 6px; }
+  .row.debug .m { color: var(--muted); }
+  .row.warn { border-left-color: var(--warn); } .row.warn .m { color: var(--warn); }
+  .row.error { border-left-color: var(--err); background: rgba(255,107,125,.06); } .row.error .m { color: var(--err); }
+  .row.claude .m { color: var(--claude); }
+  .row.old { opacity: .55; }
+  .row .d { grid-column: 3; white-space: pre-wrap; color: var(--muted); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; margin: 3px 0 4px; }
+  .row .more { color: var(--dim); margin-left: 6px; }
+  .divider { padding: 6px 14px; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+  .empty { padding: 30px 14px; color: var(--dim); font-family: "Segoe UI", system-ui, sans-serif; }
+  .newpill { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); padding: 6px 14px; border-radius: 20px; border: 0;
+    background: var(--accent); color: #1f0007; font-weight: 700; cursor: pointer; box-shadow: 0 6px 20px rgba(0,0,0,.5); }
+  .hidden { display: none !important; }
+  [data-src=app] { --c: var(--app); } [data-src=server] { --c: var(--server); } [data-src=job] { --c: var(--job); } [data-src=claude] { --c: var(--claude); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Edit <em>Studio</em> · Live log</h1>
+  <span class="live" id="live">Live</span>
+  <span class="meta" id="meta"></span>
+</header>
+<div class="jobs" id="jobs"></div>
+<div class="tools">
+  <input type="search" id="search" placeholder="Filter: a word, a file, an error…">
+  <button class="chip on" data-src="app" title="What you click, press and edit in the app">App</button>
+  <button class="chip on" data-src="server" title="Projects, imports, exports, saves, requests to the server">Server</button>
+  <button class="chip on" data-src="job" title="Background work: preparing imports, transcripts, exports, studying styles">Jobs</button>
+  <button class="chip on" data-src="claude" title="Changes Claude Code makes: the timeline, requests done, new versions">Claude</button>
+  <span class="sep"></span>
+  <button class="chip" id="detail" title="Also show routine detail: every request, save, key press and tab change">Details</button>
+  <button class="chip" id="errorsOnly" title="Only warnings and errors">Problems only</button>
+  <span class="sep"></span>
+  <button class="btn" id="pause" title="Stop following new lines (they still arrive)">Pause</button>
+  <button class="btn" id="clear" title="Clear this window (the log file keeps everything)">Clear</button>
+  <button class="btn" id="copy" title="Copy the lines shown, to paste to Claude Code">Copy</button>
+  <button class="btn" id="file" title="Show the log file in Explorer">Log file</button>
+</div>
+<div class="list" id="list"><div class="empty">Connecting to Edit Studio…</div></div>
+<button class="newpill hidden" id="newpill">New lines ↓</button>
+<script src="/log.js"></script>
+</body>
+</html>
