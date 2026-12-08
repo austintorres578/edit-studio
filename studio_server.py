@@ -67,7 +67,7 @@ IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 APP_FILES = {"/": "index.html", "/index.html": "index.html", "/app.css": "app.css", "/app.js": "app.js", "/key.js": "key.js", "/engine.js": "engine.js",
              "/inspector.js": "inspector.js", "/text.js": "text.js", "/frame.js": "frame.js", "/styles.js": "styles.js",
              "/lessons.js": "lessons.js", "/guides.js": "guides.js",
-             "/assets.js": "assets.js", "/voice.js": "voice.js",
+             "/assets.js": "assets.js", "/voice.js": "voice.js", "/cleanup.js": "cleanup.js",
              "/help.js": "help.js", "/help.md": "help.md", "/report.js": "report.js",
              "/activity.js": "activity.js", "/log": "log.html", "/log.js": "log.js",
              "/icon.png": "icon.png", "/favicon.ico": "icon.png",
@@ -1246,6 +1246,142 @@ def cancel_import(p: Path, item_id):
                 log_error("server", "could not remove %s after cancelling its import" % f)
     threading.Thread(target=clean, daemon=True).start()
     return {"ok": True}
+
+
+# ---------- clean up a project after an export: its imported files to the Recycle Bin ----------
+def media_usage(p: Path, edit=None):
+    """{library id: "timeline" | "backup"} for every file the timeline uses: clips, B-roll, music and what hangs off them
+    (re-recorded voice, presenter, green-screen background) count as "timeline"; B-roll alternatives (Swap) and a
+    replaced clip kept to put back (`was`) count as "backup"."""
+    use = {}
+
+    def walk(x, backup):
+        if isinstance(x, dict):
+            s = x.get("src")
+            if isinstance(s, str) and s:
+                if backup:
+                    use.setdefault(s, "backup")
+                else:
+                    use[s] = "timeline"
+            for k, v in x.items():
+                walk(v, backup or k in ("alts", "was"))
+        elif isinstance(x, list):
+            for v in x:
+                walk(v, backup)
+    e = edit if edit is not None else load_edit(p)
+    for k in ("main", "broll", "music"):
+        walk(e.get(k) or [], False)
+    return use
+
+
+def item_files(p: Path, it, lib_items):
+    """Every file an imported item has in the project: its copy in source/ (unless another item shares it), its
+    browser copy, filmstrip and waveform in proxy/, and its transcript."""
+    files = []
+    f = it.get("file")
+    if f and not any(o is not it and o.get("file") == f and o.get("status") != "deleted" for o in lib_items.values()):
+        files.append(p / f)
+    files += sorted((p / "proxy").glob(it["id"] + "*"))
+    files.append(p / "transcripts" / (it["id"] + ".json"))
+    return [x for x in dict.fromkeys(files) if x.is_file()]
+
+
+def cleanup_list(p: Path):
+    """What Clean up shows: every imported file with its size on disk and whether the timeline uses it."""
+    lib = load_library(p)
+    items = lib["items"]
+    use = media_usage(p)
+    busy = {j["args"].get("item") for j in _jobs.values()
+            if j["project"] == p.name and j["status"] in ("queued", "running") and j["args"].get("item")}
+    out = []
+    for iid in reversed([i for i in lib.get("order", []) if i in items]):
+        it = items[iid]
+        if it.get("status") in ("deleted", "preparing") or iid in busy:
+            continue
+        files = item_files(p, it, items)
+        src = p / it["file"] if it.get("file") else None
+        out.append({"id": iid, "name": it.get("name") or iid, "kind": it.get("kind"), "duration": it.get("duration"),
+                    "size": sum(f.stat().st_size for f in files), "files": len(files),
+                    "source": bool(src and src in files), "use": use.get(iid), "from_library": it.get("from_library"),
+                    "version": it.get("version"), "added": it.get("added")})
+    return {"items": out, "bin": sys.platform == "win32"}
+
+
+def recycle(paths, permanent=False):
+    """Files to the Recycle Bin (they can be restored from there), or deleted for good. Returns the ones that failed."""
+    paths = [Path(x) for x in paths]
+    if not paths:
+        return []
+    if permanent or sys.platform != "win32":
+        failed = []
+        for f in paths:
+            try:
+                f.unlink(missing_ok=True)
+            except OSError:
+                failed.append(f)
+        return failed
+    ps = ("Add-Type -AssemblyName Microsoft.VisualBasic; foreach ($f in ($env:ES_DEL -split \"`n\")) { if ($f) { try { "
+          "[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($f, 'OnlyErrorDialogs', 'SendToRecycleBin') } catch {} } }")
+    for _ in range(3):                                   # Windows keeps a file locked a moment after it was last read
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True, text=True,
+                           env=dict(os.environ, ES_DEL="\n".join(str(f) for f in paths)), creationflags=NO_WINDOW,
+                           timeout=60 + 5 * len(paths))
+        paths = [f for f in paths if f.exists()]
+        if not paths:
+            return []
+        time.sleep(1)
+    if r.returncode:
+        log_error("server", "Recycle Bin: " + (r.stderr or r.stdout or "").strip()[-300:])
+    return paths
+
+
+def cleanup(p: Path, ids, permanent=False):
+    """Take the chosen imports out of the project and their files to the Recycle Bin (or delete them for good). One
+    the timeline still uses stays in library.json as status "deleted" (the clip shows "Media deleted"); the rest go."""
+    with _lock:
+        lib = load_library(p)
+        items = lib["items"]
+        use = media_usage(p)
+        busy = {j["args"].get("item") for j in _jobs.values()
+                if j["project"] == p.name and j["status"] in ("queued", "running") and j["args"].get("item")}
+        pick = [i for i in dict.fromkeys(ids or []) if i in items and items[i].get("status") != "deleted" and i not in busy]
+        plan = {i: item_files(p, items[i], items) for i in pick}
+    size = sum(f.stat().st_size for fs in plan.values() for f in fs)
+    failed = set(recycle([f for fs in plan.values() for f in fs], permanent))
+    done, kept = [], []
+    with _lock:
+        lib = load_library(p)
+        items = lib["items"]
+        use = media_usage(p)
+        for i, fs in plan.items():
+            it = items.get(i)
+            if it is None:
+                continue
+            if any(f in failed for f in fs):
+                kept.append(it.get("name") or i)
+                continue
+            done.append(it.get("name") or i)
+            if use.get(i):
+                it.update(status="deleted", deleted_at=now_iso(), proxy=None, strip=None, transcript=None, progress=0)
+            else:
+                del items[i]
+                lib["order"] = [x for x in lib.get("order", []) if x != i]
+        write_json(p / LIBRARY_FILE, lib)
+    freed = size - sum(f.stat().st_size for f in failed if f.exists())
+    where = "deleted for good" if permanent or sys.platform != "win32" else "moved to the Recycle Bin"
+    if done:
+        activity("app", "cleanup", "Cleaned up %s: %d file%s (%.1f MB) %s" % (p.name, len(done), "" if len(done) == 1 else "s",
+                 freed / 1e6, where), "warn", ", ".join(done)[:2000])
+    if kept:
+        log_error("server", "Clean up %s: could not remove %s (in use?)" % (p.name, ", ".join(kept)[:500]))
+    return {"removed": done, "kept": kept, "bytes": freed, "where": where}
+
+
+def deleted_on_timeline(p: Path, edit=None):
+    """Names of deleted media the timeline still uses (an export can't render those)."""
+    items = load_library(p)["items"]
+    return [items[i].get("name") or i for i, u in media_usage(p, edit).items()
+            if u == "timeline" and (items.get(i) or {}).get("status") == "deleted"]
 
 
 def style_grade(name):
@@ -2637,6 +2773,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(make_wave(PROJECT, it))
         if path == "/api/library":
             return self.send_json(load_library())
+        if path == "/api/cleanup":
+            return self.send_json(cleanup_list(PROJECT))
         if path == "/api/edit":
             return self.send_json(serve_doc(PROJECT / EDIT_FILE, load_edit()))
         if path == "/api/notes":
@@ -2999,6 +3137,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"edit": edit_version(PROJECT, self.read_body_json().get("file") or "")})
             if path == "/api/version-back":
                 return self.send_json({"edit": version_back(PROJECT)})
+            if path == "/api/cleanup":
+                q = self.read_body_json()
+                return self.send_json(cleanup(PROJECT, q.get("ids") or [], bool(q.get("permanent"))))
+            if path in ("/api/export", "/api/export-xml") and deleted_on_timeline(PROJECT):
+                gone = deleted_on_timeline(PROJECT)
+                names = ", ".join(gone[:5]) + (" and %d more" % (len(gone) - 5) if len(gone) > 5 else "")
+                raise ValueError("the timeline uses media you deleted (%s): put other clips in their place first" % names)
             if path == "/api/export-xml":
                 r = export_xml(PROJECT)
                 activity("server", "export", "Exported the timeline for Premiere / Resolve: " + str(r.get("file")))

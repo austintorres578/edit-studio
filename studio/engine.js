@@ -149,7 +149,7 @@ function poolEl(src, slot) {
     v.preload = "auto";
     v.playsInline = true;
     v.muted = true;
-    if (it) v.src = playUrl(it);
+    if (it && it.status !== "deleted") v.src = playUrl(it);
     mainBox.appendChild(v);
     arr[slot] = v;
   }
@@ -286,6 +286,12 @@ function realize(t, playing, hard) {
   S.curEl = p.primary >= 0 ? elFor(p.primary) : null;
   const blk = $("#blackLayer");
   if (blk) { blk.style.opacity = p.black; blk.style.background = p.fade || "#000"; }
+  const gone = $("#goneLayer"), gi = p.primary >= 0 ? item(P[p.primary].c.src) : null;
+  if (gone) {
+    const show = !!(gi && gi.status === "deleted");
+    gone.classList.toggle("hidden", !show);
+    if (show && gone.textContent !== "Media deleted: " + gi.name) gone.textContent = "Media deleted: " + gi.name;
+  }
   syncPresenter(t, playing, hard);
   if (K && K.canvas && S.cur >= 0) {
     // the WebGL layer draws the clip on top: it takes that clip's transition style

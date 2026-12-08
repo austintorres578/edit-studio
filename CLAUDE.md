@@ -520,6 +520,10 @@ on the server, `appActivity(cat, message, level, detail)` in the app.
 
 ## Rules
 
-- Never delete or overwrite anything in `source/`, and never edit `library.json` by hand.
+- Never delete or overwrite anything in `source/`, and never edit `library.json` by hand. **Clean up** (the Media tab, and
+  the window after an export) is Alex's: never call `/api/cleanup` or choose files for it yourself, even when asked to
+  free up space; point him at Clean up instead. A library item with `"status": "deleted"` was cleaned up: its file is
+  gone (the item stays because the timeline or a B-roll alternative still names it). Never place it; when it's on the
+  timeline, an export is refused until those clips are replaced, so say so in the reply.
 - Keep the timeline playable: every `src` must be a ready library id, `in < out`, inside the source's duration.
 - Output defaults: 720p, 30 fps, -14 LUFS (Alex's settings for YouTube).

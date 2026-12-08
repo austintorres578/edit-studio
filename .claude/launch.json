@@ -10,14 +10,19 @@
         "4291",
         "--no-browser",
         "--projects",
-        "C:\\Users\\alext\\AppData\\Local\\Temp\\claude\\s\\450359533334\\scratchpad\\projects"
+        "C:\\Users\\alext\\AppData\\Local\\Temp\\claude\\4ab0d4481554f09f\\b5564547-cd8b-44ea-a713-de7033f583c9\\scratchpad\\projects"
       ],
       "port": 4291
     },
     {
       "name": "yt-extractor",
       "runtimeExecutable": "python",
-      "runtimeArgs": ["yt-extractor/server.py", "--no-browser", "--port", "4295"],
+      "runtimeArgs": [
+        "yt-extractor/server.py",
+        "--no-browser",
+        "--port",
+        "4295"
+      ],
       "port": 4295
     }
   ]

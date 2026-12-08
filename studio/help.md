@@ -442,10 +442,27 @@ keywords: render, save, mp4, output, upload, youtube, premiere, resolve, xml, fi
 
 1. Click **Export**, pick the size, frame rate and loudness (720p, 30 fps, YouTube loudness are your defaults), and click **Export**.
 2. Keep editing while it renders. When it's done, **Watch** it or **Show in folder**. It's also under [[versions]].
+3. **Clean up this project?** opens when it's done, so you can free up space: see [[cleanup]].
 
 A long video with lots of clips and B-roll exports in parts by itself (the picture in chunks of about 45 seconds, the sound in one go), so it doesn't run out of memory. You get one finished file as usual.
 
 **For Premiere / Resolve (.xml)** in the same window saves the timeline to finish there; it tells you what doesn't carry over (green screen, text, voice clean-up).
+
+## cleanup | Free up space after exporting (Clean up)
+tab: media
+show: #cleanupBtn
+keywords: delete, remove, space, disk, storage, recycle bin, trash, unused, clean up, cleanup, free up, footage
+
+When an export you started with **Export** finishes, **Clean up this project?** opens. You can also open it any time with **Clean up** at the top of the Media tab, or **Clean up project** on the export banner.
+
+1. Look through the list. **Not on the timeline** (takes, B-roll and music you didn't use) starts ticked. **On the timeline** and **Kept as alternatives** start unticked.
+2. Click **▶** to check a file before you let it go. Untick anything you want to keep.
+3. Click **Move … to the Recycle Bin**. The button shows how many files and how much space. **Keep everything** closes it without deleting anything.
+
+- Only the project's own copies go, with their preview files and transcripts. The files you imported them from, your Library and your exports are not touched.
+- The Recycle Bin only frees the space when you empty it. Tick **Delete for good instead** to free it now (that can't be undone).
+- If you delete a file that's on the timeline, its clips show **Media deleted** and the timeline can't be exported again until you put other clips in their place.
+- Don't want it after every export? Untick **Show this after every export**. Tick it again in Clean up to turn it back on.
 
 ## find-broll | Have Claude find B-roll for me
 show: #timeline

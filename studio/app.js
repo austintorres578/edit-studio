@@ -60,7 +60,7 @@ const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const fileUrl = (rel) => "/f/" + String(rel).split("/").map(encodeURIComponent).join("/");
 const item = (id) => S.lib.items[id];
 const ready = (it) => it && it.status === "ready";
-const playUrl = (it) => fileUrl(it.proxy || it.file);
+const playUrl = (it) => (it.status === "deleted" ? "" : fileUrl(it.proxy || it.file));
 const dbGain = (db) => Math.pow(10, (db == null ? -18 : db) / 20);
 function colorFor(id) {
   const order = S.lib.order || [];
@@ -590,7 +590,7 @@ function renderOnscreen(t) {
 async function ensureTranscripts() {
   for (const id of Object.keys(S.lib.items)) {
     const it = S.lib.items[id];
-    if (it.transcript && !S.tr[id] && !S.trLoading.has(id)) {
+    if (it.transcript && it.status !== "deleted" && !S.tr[id] && !S.trLoading.has(id)) {
       S.trLoading.add(id);
       try {
         S.tr[id] = await (await fetch(fileUrl(it.transcript), { cache: "no-store" })).json();
@@ -858,7 +858,8 @@ async function loadWave(src) {
 function clipEl(track, o, left, width, h, L) {
   const it = track === "text" ? null : item(o.src);
   const tpl = isTemplate(o);
-  const c = el("div", "clip " + track + (track === "text" || ready(it) || tpl ? "" : " pending") + (tpl ? " tpl" : ""));
+  const gone = !!(it && it.status === "deleted");
+  const c = el("div", "clip " + track + (track === "text" || ready(it) || tpl ? "" : " pending") + (tpl ? " tpl" : "") + (gone ? " gone" : ""));
   c.dataset.track = track;
   c.dataset.id = o.id;
   c.style.left = left + "px";
@@ -870,6 +871,9 @@ function clipEl(track, o, left, width, h, L) {
   if (track === "text") {
     c.appendChild(el("div", "cname", o.text || "(empty)"));
     c.classList.add("tx-" + (o.style || "title"));
+  } else if (gone) {
+    c.title = it.name + " was deleted when you cleaned up the project. Put another clip in its place to export this timeline again.";
+    c.appendChild(el("div", "cname", "Media deleted: " + it.name));
   } else if (tpl) {
     c.appendChild(el("div", "cname", (o.set ? "▣ Set: " : "▢ " + (BROLL_KINDS[o.kind] ? BROLL_KINDS[o.kind] + ": " : "")) + (o.text || "B-roll to source") +
       "  ·  " + (o.out - o.in).toFixed(1) + " s"));
@@ -1254,7 +1258,7 @@ function renderBin() {
   const box = $("#bin");
   box.innerHTML = "";
   const ids = (S.lib.order || []).filter((id) => S.lib.items[id]);
-  $("#mediaCount").textContent = ids.length;
+  $("#mediaCount").textContent = ids.filter((id) => S.lib.items[id].status !== "deleted").length;
   for (const u of S.uploads) {
     const row = el("div", "mitem");
     const th = el("div", "mthumb", "↑");
@@ -1300,7 +1304,14 @@ function renderBin() {
     if (used.has(id)) nm.appendChild(el("span", "used", "on timeline"));
     body.appendChild(nm);
     const meta = [it.kind, it.width ? it.width + "×" + it.height : "", it.fps ? it.fps + " fps" : "", it.size ? fmtSize(it.size) : ""].filter(Boolean).join(" · ");
-    if (it.status === "error") {
+    if (it.status === "deleted") {
+      if (!used.has(id)) continue;                 // cleaned up and no longer on the timeline: nothing to show
+      row.classList.add("gone");
+      body.appendChild(el("div", "mmeta err", "Deleted (cleaned up). Still on the timeline: replace its clips to export again."));
+      row.append(th, body);
+      box.appendChild(row);
+      continue;
+    } else if (it.status === "error") {
       body.appendChild(el("div", "mmeta err", "Could not prepare: " + (it.message || "error")));
     } else if (it.status !== "ready") {
       // a queued import waits for the job in front of it (one job runs at a time): say which, so 0% doesn't look stuck
@@ -1577,6 +1588,7 @@ function exportDialog() {
     const job = await res.json();
     if (!res.ok) return setSaveState("Export failed: " + (job.error || res.statusText), "err");
     S.seenJobs.delete(job.id);
+    rememberExport(job.id);
     setSaveState("Export started", "ok");
     poll();
   }]]);
@@ -1649,7 +1661,11 @@ async function poll() {
       w.onclick = () => { $("#banner").classList.add("hidden"); setMode("render", j.result.file); };
       const f = el("button", "btn ghost small", "Show in folder");
       f.onclick = () => reveal(j.result.file);
-      banner(["Export finished: " + j.result.file.split("/").pop(), w, f]);
+      const cu = el("button", "btn ghost small", "Clean up project");
+      cu.title = "Pick imported files this project doesn't need any more";
+      cu.onclick = () => { $("#banner").classList.add("hidden"); openCleanup(j.result.file); };
+      banner(["Export finished: " + j.result.file.split("/").pop(), w, f, cu]);
+      exportFinished(j);
     } else if (j.kind === "export" && j.status === "error") {
       banner(["Export failed: " + j.message]);
     }
@@ -2723,10 +2739,14 @@ async function boot() {
   const blk = el("div");
   blk.id = "blackLayer";
   $("#program").insertBefore(blk, overBox);
+  const gone = el("div", "hidden");
+  gone.id = "goneLayer";
+  $("#program").insertBefore(gone, overBox);
   initText();
   $("#textBtn").onclick = () => addText("title");
   $("#keysBtn").onclick = shortcutsSheet;
   $("#keyBtn").onclick = () => showTab("key");
+  $("#cleanupBtn").onclick = () => openCleanup(null);
   $("#projectName").onclick = () => showPicker(false);
   $("#pickerClose").onclick = () => $("#picker").classList.add("hidden");
   $("#closeProjectBtn").onclick = closeProject;
