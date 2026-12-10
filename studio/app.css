@@ -956,3 +956,41 @@ table.keys tr:hover td { background: var(--panel-2); }
 #goneLayer { position: absolute; inset: 0; display: grid; place-items: center; background: repeating-linear-gradient(45deg, #2a161b 0 14px, #1f1013 14px 28px);
   color: #ffb3bf; font: 600 18px var(--sans, system-ui); text-align: center; padding: 20px; pointer-events: none; z-index: 5; }
 #goneLayer.hidden { display: none; }
+
+/* the Shorts tab (shorts.js) */
+.sa-head { display: flex; flex-direction: column; gap: 8px; }
+.sa-intro { margin: 0; font-size: 12px; line-height: 1.45; color: var(--muted); }
+.sa-focus { width: 100%; box-sizing: border-box; }
+.sa-row, .sa-opts, .sa-btns { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sa-lbl { font-size: 12px; color: var(--muted); }
+.sa-check { font-size: 12px; color: var(--text); display: flex; align-items: center; gap: 4px; }
+.sa-opts { border-top: 1px solid var(--line); padding-top: 8px; }
+.sa-status { font-size: 11px; color: var(--dim); }
+.sa-empty { font-size: 12px; color: var(--dim); line-height: 1.5; margin: 6px 0; }
+.sa-job { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--muted); }
+.sa-job-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.sa-bar { height: 4px; border-radius: 2px; background: var(--line-2); overflow: hidden; }
+.sa-bar i { display: block; height: 100%; background: var(--accent); transition: width .4s; }
+.sa-card { border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); padding: 10px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.sa-card.playing { border-color: var(--accent); }
+.sa-card.earlier { opacity: .85; }
+.sa-top { display: flex; gap: 10px; align-items: flex-start; }
+.sa-score { flex: none; min-width: 34px; height: 34px; border-radius: 8px; display: grid; place-items: center; font: 700 14px var(--mono); background: var(--line-2); color: var(--text); }
+.sa-score.mid { background: #5a4a1e; color: #f3d38a; }
+.sa-score.hi { background: #1f4d3a; color: #8ff0c2; }
+.sa-tt { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.sa-title { color: var(--text); font-size: 13px; line-height: 1.3; }
+.sa-span { font: 11px var(--mono); align-self: flex-start; color: var(--muted); text-decoration: none; }
+.sa-span:hover { color: var(--text); text-decoration: underline; }
+.sa-hook { color: var(--text); font-style: italic; }
+.sa-why { color: var(--muted); line-height: 1.45; }
+.sa-scores { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 12px; }
+.sa-sc { display: flex; align-items: center; gap: 6px; font-size: 10px; color: var(--dim); }
+.sa-sc > span:first-child { width: 54px; }
+.sa-meter { flex: 1; height: 4px; border-radius: 2px; background: var(--line-2); overflow: hidden; }
+.sa-meter i { display: block; height: 100%; background: var(--muted); }
+.sa-text summary { cursor: pointer; color: var(--dim); font-size: 11px; }
+.sa-text div { color: var(--muted); line-height: 1.45; margin-top: 4px; max-height: 160px; overflow: auto; }
+.sa-cuts { color: var(--muted); font-size: 11px; line-height: 1.4; }
+.sa-made { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #8ff0c2; }
+.sa-made span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

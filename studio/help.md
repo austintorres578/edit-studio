@@ -380,6 +380,25 @@ keywords: render, history, watch, restore, previous, backup, compare, versions, 
 - **Timeline history** saves the timeline every couple of minutes while you edit. **Restore** puts one back; your current timeline stays one `Ctrl+Z` away.
 - You can leave requests while watching a version too: they point at that version's moment.
 
+## shorts | Turn the best moments into Shorts (Short analyzer)
+tab: shorts
+show: .tabs button[data-tab=shorts]
+keywords: shorts, short, vertical, 9:16, reels, tiktok, clips, highlights, best moments, analyzer, portrait, reframe
+
+The **Shorts** tab goes through your video and suggests the moments that would make the best vertical Shorts, then makes them for you.
+
+1. Open the **Shorts** tab and click **Find Shorts**. Claude reads what you say on the timeline (and how loud each moment is) and picks stretches of 15 to 60 seconds that start with a hook, hold one complete thought and end on a payoff. It always starts and ends on whole sentences. To steer it, type what to look for first ("the funniest bits", "the big reveal") and pick **How many**.
+2. Each suggestion is a card: its score, title, time and length, the hook line, why it works, and bars for hook, complete, payoff and energy. **What's said** shows the words.
+3. **▶ Preview** plays that stretch of your timeline and stops at its end. Click the time to jump there.
+4. **Make this Short** renders it 9:16 (1080 × 1920 or 720 × 1280, 30 fps, -14 LUFS), with big captions and the hook line on screen for the first seconds (untick **Captions** or **Hook line** to leave them off). The picture is cropped around you (your face, or what moves and stands out); shots where nothing stands out (gameplay, screens) and B-roll sit over a blurred copy so nothing important is cut off. It uses only what's in this video: your clips, the B-roll and music over that stretch, and other pictures from the video as cutaways where you name them.
+5. When it's done, **Watch** plays it. It's also under **Versions**, where **Edit this** makes it your timeline to trim or add to, see [[versions]].
+
+- The bar at the top shows the progress; **Stop** stops finding or making one.
+- Without Claude Code (not installed or not signed in) it makes a quick guess from the words and loudness instead, and says so.
+- If you change the timeline after finding Shorts, the tab says so: **Find again** to be sure the times still fit.
+- Shorts you made stay listed when you find again, under **Shorts you made earlier**.
+- Which Claude does it follows the Claude tab's choice, see [[claude-model]].
+
 ## styles | Edit like another creator (Styles)
 tab: styles
 show: .tabs button[data-tab=styles]

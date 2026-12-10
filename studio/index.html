@@ -74,6 +74,7 @@
       <button data-tab="clip" title="Speed, volume, fades, transitions, zoom, colour, text">Clip</button>
       <button data-tab="notes">Claude tab <span class="count" id="notesCount">0</span></button>
       <button data-tab="renders">Versions <span class="count" id="rendersCount">0</span></button>
+      <button data-tab="shorts" title="Find the best moments of this video for vertical Shorts, and make them">Shorts</button>
       <button data-tab="transcript">Transcript</button>
       <button data-tab="key" title="Green screen: put yourself somewhere else">Green screen</button>
       <button data-tab="styles" title="Learn how other people edit their videos, then edit yours the same way">Styles</button>
@@ -149,6 +150,10 @@
       <div class="renders" id="rendersList"></div>
       <div class="ins-sect">Timeline history</div>
       <div class="history" id="historyList"></div>
+    </div>
+
+    <div class="tab hidden" id="tab-shorts">
+      <div class="keypanel" id="shortsPanel"></div>
     </div>
 
     <div class="tab hidden" id="tab-transcript">
@@ -257,6 +262,7 @@
 <script src="/guides.js"></script>
 <script src="/assets.js"></script>
 <script src="/cleanup.js"></script>
+<script src="/shorts.js"></script>
 <script src="/help.js"></script>
 <script src="/activity.js"></script>
 <script>

@@ -126,6 +126,11 @@ youtube-edit skill. This app is for any other video.
   file, or one you generate), import it (below), and set `bg` on every keyed clip of that shot. Copy `color`,
   `similarity`, `blend` and `crop` from a clip he already tuned when there is one. Choose backgrounds shot at eye level
   with soft light; mention in `reply` that he can fine-tune in the Green screen tab.
+- `export`: `height` (720, or "source"), `fps`, `loudnorm`; for a frame of another shape (a vertical Short):
+  `width` (e.g. 1080 with `height` 1920), `fill: true` (main clips fill the frame by their `reframe`; keyed clips
+  fill its height) and `broll_fit: "blur"` (B-roll of another shape fitted over a blurred copy). These three are
+  export only: the preview still shows the 16:9 picture. Text styles `short` (big captions above the Shorts buttons)
+  and `shorthook` (the hook line, top) are for vertical renders only.
 - Ids are unique strings (`c…`, `b…`, `m…`). Keep the ones you do not change.
 - Change it with **`studio_cli.py`** (below) wherever a command does the job. A change it can't make: read, change
   and write it atomically (a temp file in the same folder, then rename) in one script, and **keep the `rev` field you
@@ -255,6 +260,26 @@ reply: don't export, render or write a script for it.
    text, voice clean-up, vignettes). Pass those notes on.
 6. Mark each request done with its `reply` as soon as it's finished (`studio_cli.py reply`, after `working` when you
    started it), and finish with a short summary to Alex: what changed, where, and what to look at.
+
+## Short analyzer (the Shorts tab)
+
+The Shorts tab suggests the moments of the video that make the best vertical Shorts and makes them
+(`studio/shorts.js`, `shorts.py`, studio_server.py "Short analyzer"). **Find Shorts** (`POST /api/shorts-find`
+`{count, focus, quick}`) maps the transcripts' words onto the timeline, measures each word's loudness from the
+waveform, splits it into sentences and asks Claude Code (no tools, the Ask Claude model and effort) to pick whole
+sentences 15-60 s long; without Claude it makes a quick guess. The result is `shorts.json`:
+`{"analyzed", "by": "claude|quick", "model", "note", "focus", "edit_rev", "duration", "shorts": [{"id": "k1",
+"start", "end", "len" (timeline seconds), "from", "to" (sentence numbers), "title", "hook", "why", "score" (0-100),
+"scores": {"hook", "complete", "payoff", "energy"} (0-10), "text", "cutaways": [{"at" (timeline second), "len",
+"src", "in", "name", "why", "from" (the B-roll id or library id it came from)}], "made": ["renders/….mp4"]}],
+"earlier": [Shorts made before the last Find that weren't found again]}`.
+**Make this Short** (`POST /api/short-make` `{id, size: "1080|720", captions, hook}`, a "short" job) cuts that stretch
+into a timeline of its own (the main clips with everything on them, the B-roll and music over it, the cutaways,
+`short` captions from the transcript and the `shorthook` line), finds his face in each shot (OpenCV) for `reframe`,
+and renders it with `export` `{width, height, fill, broll_fit: "blur"}` to `renders/<project>-short-<title>-v<N>.mp4`
+with its sidecar (the Short's timeline is under `edit` in it). Rebuild one by passing that `edit` to `export_edit`.
+When Alex asks for a Short himself ("make a Short of the bit about X"), find the moment in `shorts.json` and start
+the same job, or build it the same way through the youtube-edit skill for animated captions and graphics.
 
 ## Styles (learning from other people's videos)
 
@@ -507,7 +532,7 @@ this folder. Read the full logs when the tail isn't enough.
 2. Otherwise reproduce it on a test copy, never on his projects or his running app: a scratch projects folder and
    another port (`python studio_server.py --port 4291 --no-browser --projects <scratch folder>`), driven in the browser.
 3. Fix it, check the fix there, stop the test server. Python changes (`studio_server.py`, `grade.py`,
-   `interchange.py`, `styles.py`) only load when the server restarts: tell Alex to restart from the banner. App files
+   `interchange.py`, `styles.py`, `shorts.py`) only load when the server restarts: tell Alex to restart from the banner. App files
    (`studio/`) load on the next page reload.
 New server code should log its own failures: `log_error(kind, message, detail)` in `studio_server.py`.
 

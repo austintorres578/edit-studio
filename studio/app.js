@@ -1646,6 +1646,7 @@ async function poll() {
   if (S.offline) { S.offline = false; setSaveState("Reconnected", "ok"); }
   S.jobs = st.jobs || [];
   renderJobs();
+  if (typeof shortsPoll === "function") shortsPoll(S.jobs);   // shorts.js: the Shorts tab's jobs
   if (S.jobs.some((j) => j.kind === "prepare" && j.status === "queued")) renderBin();   // "Waiting for …" keeps its % current
   stylesPoll(st.style_jobs || []);
   S.claude = st.claude || null;
@@ -1674,7 +1675,8 @@ async function poll() {
   const known = new Set((S.renders || []).map((r) => r.file + r.mtime));
   S.renders = st.renders || [];
   if (S.seenRenders != null) {
-    const fresh = S.renders.find((r) => r.kind === "render" && !known.has(r.file + r.mtime));
+    const fresh = S.renders.find((r) => r.kind === "render" && !known.has(r.file + r.mtime)
+      && !(typeof saOwnFile === "function" && saOwnFile(r.file)));   // a Short from the Shorts tab has its own banner
     if (fresh) {
       const w = el("button", "btn accent small", "Watch");
       w.onclick = () => { $("#banner").classList.add("hidden"); setMode("render", fresh.file); };
@@ -2489,7 +2491,8 @@ function setSaveState(text, cls) {
 }
 function showTab(name) {
   $$(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
-  ["media", "assets", "clip", "notes", "renders", "transcript", "key", "styles"].forEach((t) => $("#tab-" + t).classList.toggle("hidden", t !== name));
+  ["media", "assets", "clip", "notes", "renders", "shorts", "transcript", "key", "styles"].forEach((t) => $("#tab-" + t).classList.toggle("hidden", t !== name));
+  if (name === "shorts" && typeof loadShorts === "function") loadShorts();   // shorts.js
   if (name === "styles") { if (typeof LS !== "undefined" && LS.view === "lessons") loadLessons(); else loadStyles(); }
   if (name === "assets") loadAssets();
   if (name === "notes" && typeof loadGuides === "function") loadGuides();

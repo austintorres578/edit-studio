@@ -45,6 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import grade  # noqa: E402  (FilmCraft's colour grade, ported: grade.py)
 import interchange  # noqa: E402  (timeline export for Premiere / Resolve: interchange.py)
 import styles  # noqa: E402  (styles learnt from other people's videos: styles.py)
+import shorts  # noqa: E402  (the Short analyzer: picks moments for vertical Shorts: shorts.py)
 import studio_merge as sm  # noqa: E402  (the app's and Claude's saves merged clip by clip: studio_merge.py)
 import studio_update as su  # noqa: E402  (updates from GitHub Releases: studio_update.py)
 import studio_dev as sd  # noqa: E402  (the owner's Publish update, only in the git checkout: studio_dev.py)
@@ -66,7 +67,7 @@ BROWSER_AUDIO = {".mp3", ".m4a", ".aac", ".wav", ".ogg", ".oga", ".opus", ".flac
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 APP_FILES = {"/": "index.html", "/index.html": "index.html", "/app.css": "app.css", "/app.js": "app.js", "/key.js": "key.js", "/engine.js": "engine.js",
              "/inspector.js": "inspector.js", "/text.js": "text.js", "/frame.js": "frame.js", "/styles.js": "styles.js",
-             "/lessons.js": "lessons.js", "/guides.js": "guides.js",
+             "/lessons.js": "lessons.js", "/guides.js": "guides.js", "/shorts.js": "shorts.js",
              "/assets.js": "assets.js", "/voice.js": "voice.js", "/cleanup.js": "cleanup.js",
              "/help.js": "help.js", "/help.md": "help.md", "/report.js": "report.js",
              "/activity.js": "activity.js", "/log": "log.html", "/log.js": "log.js",
@@ -91,7 +92,7 @@ NPX = shutil.which("npx") or "npx"
 # ---------- problems: the error log, the report, knowing when this server is out of date ----------
 ERROR_LOG = HERE / "studio-errors.log"      # what went wrong, server and app side (studio-server.log is the raw output)
 SERVER_LOG = HERE / "studio-server.log"
-CODE_FILES = ("studio_server.py", "grade.py", "interchange.py", "styles.py", "broll_finder.py", "studio_merge.py", "studio_update.py", "studio_dev.py")   # loaded once: changing them needs a restart
+CODE_FILES = ("studio_server.py", "grade.py", "interchange.py", "styles.py", "shorts.py", "broll_finder.py", "studio_merge.py", "studio_update.py", "studio_dev.py")   # loaded once: changing them needs a restart
 STARTED = time.strftime("%Y-%m-%d %H:%M:%S")
 _restart_args = []
 
@@ -603,6 +604,8 @@ def public_job(j):
     out["item"] = j["args"].get("item")
     if j["kind"] == "style":
         out["args_style"], out["args_ref"] = j["args"].get("style"), j["args"].get("ref")
+    if j["kind"] in ("short", "shorts"):
+        out["args_short"], out["args_file"] = j["args"].get("short"), j["args"].get("file")
     if j["kind"] == "lesson":
         out["args_lesson"], out["args_video"], out["args_url"] = j["args"].get("lesson"), j["args"].get("video"), j["args"].get("url")
     return out
@@ -635,6 +638,8 @@ def job_worker():
                 style_job(job)
             elif job["kind"] == "lesson":
                 lesson_job(job)
+            elif job["kind"] == "short":
+                job["result"] = short_make(p, job)
             job["status"], job["progress"] = "done", 1.0
             res = job.get("result") if isinstance(job.get("result"), dict) else {}
             activity("job", "done", "Finished: %s (%.1f s)%s" % (job["label"], time.time() - job["started"],
@@ -1156,7 +1161,7 @@ def guides_line(folder):
             "for an edit)." % " and ".join(parts))
 
 
-STOPPABLE = ("style", "lesson")                                 # a stopped study leaves nothing half-written that matters
+STOPPABLE = ("style", "lesson", "short")                        # a stopped study (or Short) leaves nothing half-written that matters
 CHILD_NAMES = ("ffmpeg.exe", "ffprobe.exe", "python.exe", "pythonw.exe", "cmd.exe", "node.exe")
 
 
@@ -1179,6 +1184,16 @@ def stop_job(jid):
     """Stop a study: a queued one never starts; a running one has its processes ended (with their windows), again each
     second until the worker notices, since a step can start a new one in between."""
     job = _jobs.get(jid)
+    if job and job["kind"] == "shorts" and job["status"] == "running":     # Finding Shorts: end its Claude Code
+        job["stop"] = True
+        proc = job["args"].get("_proc")
+        if proc:
+            if sys.platform == "win32":
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, creationflags=NO_WINDOW)
+            else:
+                proc.kill()
+        activity("job", "stop", "Stopping: " + job["label"], "warn")
+        return {"ok": True}
     if not job or job["kind"] not in STOPPABLE:
         return {"error": "nothing to stop"}
     activity("job", "stop", "Stopping: " + job["label"], "warn")
@@ -1453,6 +1468,43 @@ def export_loudness_pass(p: Path, edit, lib, out_path: Path, on_progress=None):
             pass
 
 
+def export_size(opts, first):
+    """The export's frame: `height` (720 default, or "source"), and `width` when it's set (a vertical Short: 1080 x 1920),
+    otherwise the first clip's shape."""
+    height = opts.get("height") or 720
+    if height == "source":
+        height = min(int(first.get("height") or 1080), 2160)
+    height = int(height) // 2 * 2
+    if opts.get("width"):
+        return max(16, int(opts["width"]) // 2 * 2), height
+    aspect = (first.get("width") or 16) / float(first.get("height") or 9)
+    return int(round(height * aspect / 2)) * 2, height
+
+
+def fill_chain(k, it, sp, fps, W, H, rf, label):
+    """A main clip filling a frame of another shape (export.fill, the vertical Short): cropped around reframe x (the
+    point kept in the middle, e.g. his face) when there is one, else set fitted over a blurred copy of itself."""
+    sw, sh = int(it.get("width") or W), int(it.get("height") or H)
+    head = "[%d:v]setpts=(PTS-STARTPTS)/%g,fps=%g," % (k, sp, fps)
+    if isinstance(rf, dict) and isinstance(rf.get("x"), (int, float)):
+        s = max(W / sw, H / sh)
+        SW, SH = max(W, int(round(sw * s / 2)) * 2), max(H, int(round(sh * s / 2)) * 2)
+        x = int(clamp_num(float(rf["x"]) * SW - W / 2, 0, SW - W))
+        y = int(clamp_num(float(rf.get("y", 0.5)) * SH - H / 2, 0, SH - H))
+        return ["%sscale=%d:%d,crop=%d:%d:%d:%d,setsar=1,format=yuv420p%s" % (head, SW, SH, W, H, x, y, label)]
+    return blur_fit(head, label, W, H, "f" + label.strip("[]"))
+
+
+def blur_fit(head, label, W, H, tag):
+    """The whole picture fitted into the frame over a darkened, blurred copy filling it (the Shorts look for a 16:9
+    picture in a 9:16 frame). head = the filters before it, starting with the input label."""
+    return ["%ssplit=2[%sa][%sb]" % (head, tag, tag),
+            "[%sa]scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,scale=%d:%d,boxblur=8:2,scale=%d:%d,"
+            "eq=brightness=-0.12,setsar=1[%sc]" % (tag, W, H, W, H, max(2, W // 8 // 2 * 2), max(2, H // 8 // 2 * 2), W, H, tag),
+            "[%sb]scale=%d:%d:force_original_aspect_ratio=decrease,setsar=1[%sd]" % (tag, W, H, tag),
+            "[%sc][%sd]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p%s" % (tag, tag, label)]
+
+
 def export_edit(p: Path, edit, lib, out_path: Path, on_progress=None, _mode="all", _frame=None, _frames=None):
     """Render the timeline: main clips back to back (picture + sound), B-roll over the picture (the main sound keeps
     playing), music mixed under, then loudness to -14 LUFS. Full-quality source files, not the browser copies.
@@ -1473,12 +1525,7 @@ def export_edit(p: Path, edit, lib, out_path: Path, on_progress=None, _mode="all
             on_progress = lambda f: outer(0.1 + 0.9 * f)
     first = items[main[0]["src"]]
     fps = float(opts.get("fps") or first.get("fps") or 30)
-    height = opts.get("height") or 720
-    if height == "source":
-        height = min(int(first.get("height") or 1080), 2160)
-    height = int(height) // 2 * 2
-    aspect = (first.get("width") or 16) / float(first.get("height") or 9)
-    W, H = int(round(height * aspect / 2)) * 2, height
+    W, H = export_size(opts, first)
     if _frame:
         W, H, fps = _frame
     inputs, chains, n_in = [], [], [0]
@@ -1519,7 +1566,10 @@ def export_edit(p: Path, edit, lib, out_path: Path, on_progress=None, _mode="all
             if it["kind"] == "audio":
                 chains.append("color=black:s=%dx%d:r=%g:d=%.3f,format=yuv420p[vb%d]" % (W, H, fps, ln, i))
             elif key and it.get("width"):
-                chains.extend(keyed_clip(p, key, it, items, k, i, ln, sp, W, H, fps, add_input, fit))
+                chains.extend(keyed_clip(p, key, it, items, k, i, ln, sp, W, H, fps, add_input, fit,
+                                         fill=bool(opts.get("fill")), rf=c.get("reframe")))
+            elif opts.get("fill"):
+                chains.extend(fill_chain(k, it, sp, fps, W, H, c.get("reframe"), "[vb%d]" % i))
             else:
                 chains.append("[%d:v]setpts=(PTS-STARTPTS)/%g,fps=%g,scale=%d:%d:force_original_aspect_ratio=decrease,"
                               "pad=%d:%d:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p[vb%d]" % (k, sp, fps, W, H, W, H, i))
@@ -1640,7 +1690,11 @@ def export_edit(p: Path, edit, lib, out_path: Path, on_progress=None, _mode="all
                 k = add_input(["-loop", "1", "-framerate", "%g" % fps, "-t", "%.3f" % dur, "-i", str(p / it["file"])])
             else:
                 k = add_input(["-ss", "%.3f" % b["in"], "-t", "%.3f" % dur, "-i", str(p / it["file"])])
-            chains.append(fit("[%d:v]" % k, "[bf%d]" % j, cover=True))
+            ar = (it.get("width") or W) / float(it.get("height") or H)
+            if opts.get("broll_fit") == "blur" and abs(ar - W / float(H)) > 0.15:
+                chains.extend(blur_fit("[%d:v]setpts=PTS-STARTPTS,fps=%g," % (k, fps), "[bf%d]" % j, W, H, "bz%d" % j))
+            else:
+                chains.append(fit("[%d:v]" % k, "[bf%d]" % j, cover=True))
             # hold the last frame a moment: a 29.97 fps or late-starting clip runs out a frame before its slot,
             # and the main picture would flash through before the next B-roll (the enable window still ends it)
             hold = "tpad=stop_mode=clone:stop_duration=0.25," if it["kind"] == "video" else ""
@@ -2222,6 +2276,8 @@ TEXT_ASS = {   # (size, alignment, margin V, bold, box) relative to the frame he
     "caption": (0.06, 2, 0.09, True, False),
     "top": (0.055, 8, 0.07, True, False),
     "tpl": (0.05, 5, 0.0, True, False),           # a B-roll placeholder's description, centred on black
+    "short": (0.05, 2, 0.30, True, False),        # a vertical Short's captions: big, above the Shorts buttons (render only)
+    "shorthook": (0.04, 8, 0.12, True, True),     # a vertical Short's hook line, top centre on a bar (render only)
 }
 FONTS_DIR = Path(__file__).resolve().parent / "studio" / "fonts"   # Press Start 2P (the credit); system fonts still load
 
@@ -2388,12 +2444,7 @@ def export_in_parts(p: Path, edit, lib, out_path: Path, on_progress=None):
     opts = edit.get("export") or {}
     first = items[main[0]["src"]]
     fps = float(opts.get("fps") or first.get("fps") or 30)
-    height = opts.get("height") or 720
-    if height == "source":
-        height = min(int(first.get("height") or 1080), 2160)
-    height = int(height) // 2 * 2
-    aspect = (first.get("width") or 16) / float(first.get("height") or 9)
-    W, H = int(round(height * aspect / 2)) * 2, height
+    W, H = export_size(opts, first)
     # where the parts start: a clip with no transition into it, once the part so far is long enough
     starts = [0]
     for L in lay[1:]:
@@ -2497,7 +2548,7 @@ def presenter_overlay(p, L, items, vlast, chains, add_input, W, H, fps):
     return "[po%d]" % i
 
 
-def keyed_clip(p, key, it, items, k, i, dur, sp, W, H, fps, add_input, fit):
+def keyed_clip(p, key, it, items, k, i, dur, sp, W, H, fps, add_input, fit, fill=False, rf=None):
     """A green-screen clip: the picture fitted into the frame, cropped (garbage matte), keyed and de-spilled, over its
     background (an image or a looping video filling the frame; black without one). Returns filter chains for [v<i>]."""
     sw, sh = int(it["width"]), int(it["height"])
@@ -2505,12 +2556,14 @@ def keyed_clip(p, key, it, items, k, i, dur, sp, W, H, fps, add_input, fit):
     fs = clamp_num(float(fg.get("scale") or 1), 0.2, 1)
     fx = clamp_num(float(0.5 if fg.get("x") is None else fg["x"]), -1, 2)   # past 0..1 the picture runs off the frame
     fy = clamp_num(float(0.5 if fg.get("y") is None else fg["y"]), -1, 2)
-    f = min(W / sw, H / sh) * fs
+    f = (max if fill else min)(W / sw, H / sh) * fs                     # fill: a vertical Short, cropped to the frame
     fw, fh = int(round(sw * f / 2)) * 2, int(round(sh * f / 2)) * 2
     crop = [clamp_num(float(x or 0), 0, 0.45) for x in (key.get("crop") or [0, 0, 0, 0])]
     cx, cy = int(fw * crop[0]), int(fh * crop[1])
     cw, ch = max(2, fw - cx - int(fw * crop[2])), max(2, fh - cy - int(fh * crop[3]))
     ox, oy = int(round((W - fw) * fx)) + cx, int(round((H - fh) * fy)) + cy
+    if fill and fw > W and isinstance(rf, dict) and isinstance(rf.get("x"), (int, float)) and not fg:
+        ox = int(clamp_num(W / 2 - float(rf["x"]) * fw, W - fw, 0)) + cx  # his face (reframe x) in the middle
     color = key.get("color") or [0, 177, 64]
     yy, uu, vv = key_yuv(color)
     blue = color[2] > color[1]
@@ -2551,6 +2604,373 @@ def export_job(p: Path, job):
     out = export_name(p)
     job["message"] = "rendering " + out.name
     return export_edit(p, load_edit(p), load_library(p), out, lambda f: job.update(progress=f))
+
+
+# ---------- the Short analyzer: the best moments for vertical Shorts (shorts.py), and making one ----------
+SHORTS_FILE = "shorts.json"                      # what the Shorts tab shows: the moments found, and the versions made
+SHORT_SIZES = {"1080": (1080, 1920), "720": (720, 1280)}
+_face_cascade = []
+
+
+def timeline_words(p: Path, main, items, energy=False):
+    """Every word said on these main clips, on their timeline: [{t, end, text, energy?}] (energy: how loud that word
+    is, 0-255, from the cached waveform), the layout and the length. Muted clips say nothing."""
+    lay, total = clip_layout(main, items)
+    cache, waves, out = {}, {}, []
+    for L in lay:
+        c = L["c"]
+        src = c.get("src")
+        it = items.get(src) or {}
+        if src not in cache:
+            d = read_json(p / "transcripts" / (str(src) + ".json")) or []
+            if isinstance(d, dict):
+                d = d.get("words") or []
+            cache[src] = [w for w in d if isinstance(w, dict) and str(w.get("text") or "").strip()]
+        if energy and src not in waves:
+            try:
+                waves[src] = make_wave(p, it) if it.get("status") == "ready" and it.get("has_audio") else None
+            except Exception as e:                           # no energy for this one: the words still count
+                waves[src] = None
+                log_error("shorts", "Couldn't read the sound of %s" % it.get("name"), repr(e))
+        if c.get("mute"):
+            continue
+        for w in cache[src]:
+            ws = float(w.get("start") or 0)
+            if not (c["in"] <= ws < c["out"]):
+                continue
+            t = L["start"] + (ws - c["in"]) / L["speed"]
+            if out and t < out[-1]["t"] + 0.01:                 # a dissolve shows both clips: each word once
+                continue
+            we = float(w.get("end") or ws)
+            end = min(L["end"], L["start"] + (we - c["in"]) / L["speed"])
+            x = {"t": r3(t), "end": r3(max(end, t + 0.05)), "text": str(w["text"]).strip()}
+            wv = waves.get(src)
+            if wv:
+                seg = wv[int(ws * 100):max(int(ws * 100) + 1, int(we * 100))]
+                if seg:
+                    x["energy"] = sum(seg) / len(seg)
+            out.append(x)
+    return out, lay, total
+
+
+def short_assets(edit, lib):
+    """The pictures this video already has, for cutaways: its B-roll (with what each shows) and the imported videos and
+    images the timeline doesn't use. Ids A1, A2… for Claude."""
+    items, out = lib["items"], []
+    for b in edit.get("broll") or []:
+        it = items.get(b.get("src")) if isinstance(b, dict) else None
+        if not it or it.get("status") != "ready" or it.get("kind") not in ("video", "image"):
+            continue
+        dur = float(b.get("out") or 0) - float(b.get("in") or 0)
+        if dur < 1:
+            continue
+        f = b.get("found") or b.get("source") or {}
+        f = f if isinstance(f, dict) else {}
+        desc = f.get("for") or b.get("was") or f.get("title") or b.get("text") or it.get("name") or ""
+        out.append({"kind": b.get("kind") or ("picture" if it["kind"] == "image" else "B-roll"), "len": round(dur, 2),
+                    "desc": " ".join(str(desc).split())[:140], "src": b["src"], "in": float(b.get("in") or 0),
+                    "at": float(b.get("at") or 0), "ref": b.get("id")})
+    used = {c.get("src") for c in edit.get("main") or []} | {a["src"] for a in out}
+    for iid in lib.get("order") or list(items):
+        it = items.get(iid)
+        if not it or iid in used or it.get("status") != "ready" or it.get("kind") not in ("video", "image") or it.get("version"):
+            continue
+        out.append({"kind": "imported " + it["kind"], "len": round(float(it.get("duration") or 0) or 4.0, 2),
+                    "desc": str(it.get("name") or iid)[:140], "src": iid, "in": 0.0, "at": None, "ref": None})
+    out = out[:120]
+    for n, a in enumerate(out):
+        a["id"] = "A%d" % (n + 1)
+    return out
+
+
+def claude_answer(prompt, folder, job, settings):
+    """One question to Claude Code with no tools (the transcript is all in the prompt): its answer and cost. The
+    model and effort chosen for Ask Claude."""
+    cmd = [claude_exe(), "-p", "--model", settings.get("model") or CLAUDE_DEFAULTS["model"]]
+    if settings.get("effort"):
+        cmd += ["--effort", settings["effort"]]
+    cmd += ["--output-format", "json", "--tools", "", "--no-session-persistence", "--append-system-prompt", shorts.SYSTEM]
+    proc = subprocess.Popen(cmd, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+    job["args"]["_proc"] = proc
+    res = {}
+    t = threading.Thread(target=lambda: res.update(zip(("out", "err"), proc.communicate(prompt))), daemon=True)
+    t.start()
+    t0 = time.time()
+    while t.is_alive():
+        t.join(1)
+        el = time.time() - t0
+        job["progress"] = 0.3 + 0.62 * (1 - math.exp(-el / 90))
+        job["message"] = "Claude is picking the moments (%s, %d s)" % (claude_choice_text(settings), el)
+        if el > 1500 and t.is_alive():
+            proc.kill()
+            raise RuntimeError("Claude took over 25 minutes")
+    job["args"].pop("_proc", None)
+    if job.get("stop"):
+        raise RuntimeError("stopped")
+    raw = (res.get("out") or "").strip()
+    try:
+        ev = json.loads(raw)
+    except ValueError:
+        raise RuntimeError("Claude Code said: " + (raw or res.get("err") or "nothing")[-300:])
+    if isinstance(ev, list):
+        ev = next((e for e in reversed(ev) if isinstance(e, dict) and e.get("type") == "result"), {})
+    if ev.get("is_error") or ev.get("subtype") != "success":
+        raise RuntimeError(str(ev.get("result") or ev.get("subtype") or "it stopped")[:300])
+    return str(ev.get("result") or ""), ev.get("total_cost_usd")
+
+
+def shorts_find(p: Path, job):
+    """Go through the video and keep the best moments for Shorts in shorts.json: Claude picks them (whole sentences,
+    15-60 s, a hook, a complete thought, a payoff), or a quick guess when Claude isn't there."""
+    q = job["args"]
+    job["message"] = "reading the transcript"
+    edit, lib = load_edit(p), load_library(p)
+    items = lib["items"]
+    main = [c for c in edit.get("main") or [] if c.get("src") in items and c["out"] > c["in"]]
+    if not main:
+        raise ValueError("the timeline is empty: put your video on it first")
+    job.update(progress=0.05, message="measuring how loud each moment is")
+    words, lay, total = timeline_words(p, main, items, energy=True)
+    if len(words) < 25:
+        raise ValueError("there's hardly anything said on the timeline (is the transcript still being made?): "
+                         "the Short analyzer goes by what you say")
+    sents = shorts.sentences(words)
+    count = int(q.get("count") or 0)
+    want = count or max(3, min(8, int(total // 120) + 3))
+    assets = short_assets(edit, lib)
+    focus = str(q.get("focus") or "").strip()[:300]
+    by, note, model, cost, picks = "quick", "", "", None, None
+    job.update(progress=0.25)
+    if not q.get("quick"):
+        job["message"] = "checking Claude Code"
+        st = claude_status()
+        if st.get("ready"):
+            cs = claude_settings()
+            model = claude_choice_text(cs)
+            try:
+                text, cost = claude_answer(shorts.prompt(p.name, sents, assets, total, count, focus), str(p), job, cs)
+                picks = shorts.parse_answer(text, sents)
+                by = "claude"
+            except Exception as e:
+                if job.get("stop"):
+                    raise
+                note = "Claude couldn't pick them (%s), so these are a quick guess." % str(e)[:200]
+                log_error("shorts", "Short analyzer: Claude failed, using the quick guess: %s" % str(e)[:300], traceback.format_exc())
+        else:
+            note = "Claude Code isn't %s, so these are a quick guess." % ("installed" if st.get("why") == "missing" else "signed in")
+    if picks is None:
+        job.update(progress=0.9, message="making a quick guess")
+        picks = shorts.quick_pick(sents, want)
+    found = shorts.finish(picks, sents, words, total, assets)
+    old = read_json(p / SHORTS_FILE) or {}
+    earlier, matched = [], set()
+    for x in found:                                      # the same moment found again keeps the versions made of it
+        for o in (old.get("shorts") or []) + (old.get("earlier") or []):
+            if abs(float(o.get("start", -9)) - x["start"]) < 0.6 and abs(float(o.get("end", -9)) - x["end"]) < 0.6:
+                x["made"] = o.get("made") or []
+                matched.add(id(o))
+    for o in (old.get("shorts") or []) + (old.get("earlier") or []):
+        if o.get("made") and id(o) not in matched:       # a Short made earlier but not found this time stays listed
+            earlier.append(dict(o, id="e%d" % (len(earlier) + 1)))
+    doc = {"version": 1, "analyzed": now_iso(), "by": by, "model": model if by == "claude" else "", "note": note,
+           "focus": focus, "cost": cost, "edit_rev": edit.get("rev"), "edit_updated": edit.get("updated"),
+           "duration": r3(total), "sentences": len(sents), "shorts": found, "earlier": earlier[:20]}
+    write_json(p / SHORTS_FILE, doc)
+    activity("server", "shorts", "Short analyzer found %d Shorts (%s)%s" % (
+        len(found), model if by == "claude" else "quick guess", ": " + note if note else ""), "info",
+        "\n".join("%s-%s %d %s" % (shorts.fmt(x["start"]), shorts.fmt(x["end"]), x["score"], x["title"]) for x in found))
+    return {"count": len(found), "by": by}
+
+
+def start_shorts_find(p: Path, q):
+    """The analysis runs on a thread of its own (so imports and exports don't wait for Claude), shown with the jobs."""
+    with _lock:
+        cur = next((j for j in _jobs.values() if j["kind"] == "shorts" and j["project"] == p.name
+                    and j["status"] in ("queued", "running")), None)
+        if cur:
+            return cur
+        job = {"id": uuid.uuid4().hex[:10], "kind": "shorts", "project": p.name, "label": "Finding Shorts",
+               "status": "running", "progress": 0.0, "message": "", "started": time.time(), "finished": None,
+               "result": None, "args": {"count": q.get("count"), "focus": q.get("focus"), "quick": bool(q.get("quick"))}}
+        _jobs[job["id"]] = job
+    activity("job", "start", "Started: Finding Shorts" + (" (looking for: %s)" % q["focus"] if q.get("focus") else ""))
+
+    def go():
+        try:
+            job["result"] = shorts_find(p, job)
+            job["status"], job["progress"] = "done", 1.0
+            activity("job", "done", "Finished: Finding Shorts (%.0f s)" % (time.time() - job["started"]))
+        except Exception as e:
+            if job.get("stop"):
+                job["status"], job["message"] = "stopped", "stopped"
+                activity("job", "stop", "Stopped: Finding Shorts", "warn")
+            else:
+                job["status"], job["message"] = "error", str(e)[-600:]
+                log_error("job", "Finding Shorts (%s) failed: %s" % (p.name, str(e)[-300:]), traceback.format_exc())
+        finally:
+            job["finished"] = time.time()
+    threading.Thread(target=go, daemon=True).start()
+    return job
+
+
+def subject_x(p: Path, it, t0, t1, crop):
+    """Where to centre a 9:16 crop of a stretch of video: the middle of his face when OpenCV has a face model, else
+    of what moves and stands out (frame differences and OpenCV's spectral-residual saliency, no model files), as a
+    share of the width. crop = the crop's width as a share of the picture's. None when nothing stands out (the
+    Short then fits the whole picture over a blur)."""
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        return None
+    if not _face_cascade:
+        f = Path(getattr(getattr(cv2, "data", None), "haarcascades", "") or ".") / "haarcascade_frontalface_default.xml"
+        _face_cascade.append(cv2.CascadeClassifier(str(f)) if f.is_file() else None)
+        _face_cascade.append(cv2.saliency.StaticSaliencySpectralResidual_create() if hasattr(cv2, "saliency") else None)
+    face, sal = _face_cascade
+    src = p / (it.get("proxy") or it["file"])
+
+    def frame(t):
+        r = subprocess.run(["ffmpeg", "-v", "error", "-ss", "%.3f" % max(0.0, t), "-i", str(src), "-frames:v", "1",
+                            "-vf", "scale=320:-2", "-f", "image2pipe", "-vcodec", "png", "-"],
+                           capture_output=True, creationflags=NO_WINDOW, timeout=60)
+        return cv2.imdecode(np.frombuffer(r.stdout, np.uint8), cv2.IMREAD_GRAYSCALE) if r.stdout else None
+    faces, profile = [], None
+    for f in ((0.5,) if t1 - t0 < 2 else (0.2, 0.5, 0.8)):
+        t = t0 + (t1 - t0) * f
+        a, b = frame(t), frame(min(t + 0.33, t1 - 0.05))
+        if a is None:
+            continue
+        if face is not None:
+            m = max(16, a.shape[0] // 10)
+            found = face.detectMultiScale(a, 1.1, 6, minSize=(m, m))
+            if len(found):
+                x, y, w, h = max(found, key=lambda q: q[2] * q[3])
+                faces.append((x + w / 2.0) / a.shape[1])
+                continue
+        weight = np.zeros(a.shape, np.float32)
+        if b is not None and b.shape == a.shape:
+            mo = cv2.GaussianBlur(cv2.absdiff(a, b), (9, 9), 0).astype(np.float32)
+            if mo.max() > 8:                                  # something moved (not just noise)
+                weight += 0.6 * mo / mo.max()
+        if sal is not None:
+            ok, sm = sal.computeSaliency(a)
+            if ok and sm.max() > 0:
+                weight += 0.4 * sm.astype(np.float32) / sm.max()
+        col = weight.sum(axis=0)
+        profile = col if profile is None else profile + col
+    if faces:
+        return round(shorts.median(faces), 3)
+    if profile is None or profile.sum() <= 0:
+        return None
+    n = len(profile)
+    win = max(1, int(round(n * min(1.0, crop))))
+    sums = np.convolve(profile, np.ones(win), "valid")
+    k = int(sums.argmax())
+    if sums[k] / profile.sum() < 1.25 * win / n:          # nothing stands out: better to show it all
+        return None
+    return round((k + win / 2.0) / n, 3)
+
+
+def short_make(p: Path, job):
+    """Make one Short: its stretch of the timeline as a little timeline of its own (the clips with everything on them,
+    the B-roll and music over it, cutaways from elsewhere in the video, captions from the transcript, the hook line),
+    cropped around him (his face, or what moves; fitted over a blur where nothing stands out) and rendered vertical
+    into renders/."""
+    q = job["args"]
+    doc = read_json(p / SHORTS_FILE) or {}
+    sh = next((x for x in (doc.get("shorts") or []) + (doc.get("earlier") or []) if x.get("id") == q.get("short")), None)
+    if not sh:
+        raise ValueError("that Short isn't in the list any more: find Shorts again")
+    W, H = SHORT_SIZES.get(str(q.get("size") or "1080"), SHORT_SIZES["1080"])
+    edit, lib = load_edit(p), load_library(p)
+    items = lib["items"]
+    main = [c for c in edit.get("main") or [] if c.get("src") in items and c["out"] > c["in"]]
+    lay, total = clip_layout(main, items)
+    t0, t1 = max(0.0, float(sh["start"])), min(total, float(sh["end"]))
+    if t1 - t0 < 3:
+        raise ValueError("this Short's stretch isn't on the timeline any more (it's %s long now): find Shorts again" % shorts.fmt(total))
+    job["message"] = "cutting %s-%s" % (shorts.fmt(t0), shorts.fmt(t1))
+    sub_main = shorts.slice_main(lay, t0, t1)
+    gone = [c for c in sub_main if (items.get(c["src"]) or {}).get("status") == "deleted"]
+    if gone or not sub_main:
+        raise ValueError("this stretch uses media you deleted: put other clips in their place first")
+    ready = lambda b: (items.get(b.get("src")) or {}).get("status") == "ready" and not b.get("template")
+    sub = {"version": 1, "main": sub_main, "broll": shorts.slice_track(edit.get("broll"), t0, t1, ready),
+           "music": shorts.slice_track(edit.get("music"), t0, t1, ready), "text": [], "markers": []}
+    _, sub_total = clip_layout(sub_main, items)
+    by_id = {b.get("id"): b for b in edit.get("broll") or [] if isinstance(b, dict)}
+    for cu in sh.get("cutaways") or []:                  # other moments of the video, over the words that name them
+        it = items.get(cu.get("src"))
+        if not it or it.get("status") != "ready":
+            continue
+        at = round(float(cu["at"]) - t0, 3)
+        ln = round(min(float(cu["len"]), sub_total - 0.3 - at), 3)
+        if at < 1.0 or ln < 1.0 or any(not (at + ln <= b["at"] or at >= b["at"] + b["out"] - b["in"]) for b in sub["broll"]):
+            continue
+        inn = float(cu.get("in") or 0)
+        if it["kind"] == "video":
+            inn = max(0.0, min(inn, float(it.get("duration") or 0) - ln))
+        src_info = {"from": "this video", "title": cu.get("name") or it.get("name"), "note": cu.get("why") or ""}
+        orig = by_id.get(cu.get("from"))
+        f = (orig.get("found") or orig.get("source")) if orig else None
+        if isinstance(f, dict):                          # its credit comes along (drawn bottom left)
+            src_info = {k: v for k, v in f.items() if k != "alts"}
+        sub["broll"].append({"id": "b" + uuid.uuid4().hex[:6], "src": cu["src"], "at": at, "in": round(inn, 3),
+                             "out": round(inn + ln, 3), "source": src_info})
+    if q.get("captions", True):
+        words, _, _ = timeline_words(p, sub_main, items)
+        sub["text"] += shorts.caption_entries(words, sub_total)
+    if q.get("hook", True):
+        sub["text"] = shorts.hook_entry(sh.get("hook"), sub_total) + sub["text"]
+    job.update(progress=0.02, message="finding you in each shot")
+    faces = {}
+    for n, c in enumerate(sub_main):
+        it = items[c["src"]]
+        if c.get("reframe") or it.get("kind") != "video":
+            continue
+        k = (c["src"], round(c["in"]), round(c["out"]))
+        crop = (W / float(H)) / ((it.get("width") or 16) / float(it.get("height") or 9))
+        if k not in faces:
+            try:
+                faces[k] = 0.5 if crop >= 0.95 else subject_x(p, it, c["in"], c["out"], crop)
+            except Exception as e:
+                faces[k] = None
+                log_error("shorts", "Couldn't find the subject in %s" % it.get("name"), repr(e))
+        c["reframe"] = {"x": faces[k]} if faces[k] is not None else {"fit": "blur"}
+        job["progress"] = 0.02 + 0.08 * (n + 1) / len(sub_main)
+    sub["export"] = {"height": H, "width": W, "fps": 30, "loudnorm": True, "fill": True, "broll_fit": "blur"}
+    (p / "renders").mkdir(exist_ok=True)
+    base = "%s-short-%s" % (slug(p.name), slug(sh.get("title") or sh["id"]).lower()[:40].strip("-") or sh["id"])
+    n = 1
+    while (p / "renders" / ("%s-v%d.mp4" % (base, n))).exists():
+        n += 1
+    out = p / "renders" / ("%s-v%d.mp4" % (base, n))
+    job["message"] = "rendering " + out.name
+    job["args"]["file"] = "renders/" + out.name          # the app knows it's its own Short, not a version from Claude
+    export_edit(p, sub, lib, out, lambda f: job.update(progress=0.1 + 0.9 * f))
+    rel = "renders/" + out.name
+    faced = sum(1 for c in sub_main if isinstance(c.get("reframe"), dict) and "x" in c["reframe"])
+    write_json(out.with_suffix(".json"), {
+        "source": str(p / SHORTS_FILE),
+        "how": "Edit Studio's Short analyzer (studio_server.py short_make): the timeline from %s to %s cut into its own "
+               "timeline (\"edit\" below) and rendered by export_edit at %dx%d" % (shorts.fmt(t0), shorts.fmt(t1), W, H),
+        "about": "Vertical Short %dx%d, %s: %s%s%s" % (W, H, shorts.fmt(sub_total), sh.get("title") or "",
+                                                     ", captions" if q.get("captions", True) else "",
+                                                     ", %d cutaway%s" % (len(sub["broll"]), "" if len(sub["broll"]) == 1 else "s") if sub["broll"] else ""),
+        "request": "Short analyzer: make this Short (%s)" % (sh.get("title") or sh["id"]),
+        "short": {k: sh.get(k) for k in ("id", "start", "end", "title", "hook", "why", "score")},
+        "edit": sub})
+    with _lock:                                          # note the version on its Short
+        d = read_json(p / SHORTS_FILE) or {}
+        for x in (d.get("shorts") or []) + (d.get("earlier") or []):
+            if x.get("id") == sh["id"] and abs(float(x.get("start", -9)) - float(sh["start"])) < 0.01:
+                x["made"] = [m for m in x.get("made") or [] if m != rel] + [rel]
+        write_json(p / SHORTS_FILE, d)
+    activity("server", "shorts", "Made the Short %s (%s, %d of %d shots cropped around you, the rest fitted over a blur)" % (
+        out.name, shorts.fmt(sub_total), faced, len(sub_main)))
+    return {"file": rel, "short": sh["id"], "duration": r3(sub_total), "width": W, "height": H}
 
 
 # ---------- HTTP ----------
@@ -2784,6 +3204,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_ranged_file(f) if f else self.send_error_text(404, "not found")
         if path == "/api/guides":
             return self.send_json(list_guides())
+        if path == "/api/shorts":
+            doc = read_json(PROJECT / SHORTS_FILE) or {}
+            e = load_edit()
+            doc["stale"] = bool(doc.get("shorts")) and (e.get("rev"), e.get("updated")) != (doc.get("edit_rev"), doc.get("edit_updated"))
+            doc["claude_choice"] = claude_choice_text(claude_settings())
+            return self.send_json(doc)
         if path == "/api/styles":
             return self.send_json({"styles": list_styles(), "folder": str(styles_dir())})
         if path == "/api/claude-status":
@@ -3150,6 +3576,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(r)
             if path == "/api/export":
                 return self.send_json(public_job(add_job("export", PROJECT, "Export")))
+            if path == "/api/shorts-find":
+                return self.send_json(public_job(start_shorts_find(PROJECT, self.read_body_json())))
+            if path == "/api/short-make":
+                q = self.read_body_json()
+                sh = next((x for x in ((read_json(PROJECT / SHORTS_FILE) or {}).get("shorts") or [])
+                           + ((read_json(PROJECT / SHORTS_FILE) or {}).get("earlier") or []) if x.get("id") == q.get("id")), None)
+                if not sh:
+                    raise ValueError("that Short isn't in the list any more: find Shorts again")
+                return self.send_json(public_job(add_job("short", PROJECT, "Short: " + (sh.get("title") or sh["id"])[:50],
+                                                         short=sh["id"], size=str(q.get("size") or "1080"),
+                                                         captions=q.get("captions", True) is not False,
+                                                         hook=q.get("hook", True) is not False)))
             if path == "/api/import-cancel":
                 return self.send_json(cancel_import(PROJECT, str(self.read_body_json().get("id") or "")))
             if path == "/api/retry":

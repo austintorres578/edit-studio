@@ -5,7 +5,7 @@
 
 const HELP = { topics: [], open: false, topic: null, query: "" };
 // the topic each side tab's ? opens
-const TAB_HELP = { media: "import", assets: "library", clip: "cliptab", notes: "claude", renders: "versions", transcript: "transcript", key: "greenscreen", styles: "styles" };
+const TAB_HELP = { media: "import", assets: "library", clip: "cliptab", notes: "claude", renders: "versions", shorts: "shorts", transcript: "transcript", key: "greenscreen", styles: "styles" };
 
 async function loadHelp() {
   if (HELP.topics.length) return;
@@ -239,6 +239,7 @@ const TOUR_STEPS = [
   { sel: "#timeline", title: "The timeline", text: "Click a clip to select it, drag it to reorder, drag an edge to trim. S splits at the playhead, Delete removes a clip and the gap closes. Ctrl+Z undoes anything." },
   { sel: '.tabs button[data-tab="clip"]', tab: "clip", title: "The Clip tab", text: "Whatever you selected: speed, sound, fades and transitions, zoom, colour, text. With nothing selected: captions and markers." },
   { sel: "#sendBtn", title: "Ask Claude", text: "For anything bigger, press N at the moment and write what should change (\"tighten the pauses\", \"add captions\"). Ask Claude starts Claude Code on all of them in the background." },
+  { sel: '.tabs button[data-tab="shorts"]', tab: "shorts", title: "Shorts", text: "Find Shorts picks the best moments of your video for vertical Shorts. Preview one on the player, then Make this Short renders it 9:16 with captions." },
   { sel: '.tabs button[data-tab="styles"]', tab: "styles", title: "Styles", text: "Drop in videos from a creator you like: the app learns how they edit and can edit yours the same way." },
   { sel: "#exportBtn", title: "Export", text: "Renders the finished MP4 for YouTube, or saves the timeline for Premiere or Resolve." },
   { sel: "#helpBtn", title: "Help is always here", text: "Click ? or press F1 to search how to do something, with Show me to point at it. You can take this tour again from there." },
