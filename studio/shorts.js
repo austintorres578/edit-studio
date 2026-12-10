@@ -1,9 +1,12 @@
 /* The Shorts tab (Short analyzer): goes through the video and suggests the best moments for vertical Shorts, then
-   makes one. Finding them: POST /api/shorts-find (studio_server.py shorts_find: Claude picks whole sentences, or a quick
-   guess), kept in the project's shorts.json. Making one: POST /api/short-make (short_make: that stretch as a little
-   timeline of its own, cutaways from the same video, captions, cropped to 9:16) renders into renders/, so it is also
-   under Versions. Everything here is prefixed sa / SA (the app's scripts share one scope). */
-const SA = { doc: null, loaded: false, sig: "", seen: null, preview: null, timer: 0, error: "" };
+   makes one. Finding them: POST /api/shorts-find (studio_server.py shorts_find: Claude plans each as an edit list of whole
+   sentences, or a quick guess of single stretches), kept in the project's shorts.json. Making one: POST /api/short-make (short_make: that stretch as a little
+   edit list as a little timeline of its own: lines from anywhere in the timeline or the unused takes, punch-ins,
+   cutaways, music and sound effects from the project, captions, cropped to 9:16) renders into renders/, so it is also
+   under Versions. Thumbnail (POST /api/short-thumbs, short_thumbs + thumbnails.py) picks its best frames and sets
+   the hook on them, into renders/thumbnails/. Everything here is prefixed sa / SA (the app's scripts share one scope). */
+const SA = { doc: null, loaded: false, sig: "", seen: null, preview: null, timer: 0, error: "", thumbSel: {}, thumbPlain: {}, thumbText: {} };
+const SA_KINDS = ["shorts", "short", "thumb"];
 const SA_OPTS = "es-shorts-options";
 const SA_SCORES = [["hook", "Hook"], ["complete", "Complete"], ["payoff", "Payoff"], ["energy", "Energy"]];
 
@@ -17,7 +20,7 @@ function saSetOpt(k, v) {
   try { localStorage.setItem(SA_OPTS, JSON.stringify(o)); } catch { /* private window: just this session */ }
 }
 const saVisible = () => !$("#tab-shorts").classList.contains("hidden");
-const saJobs = () => (S.jobs || []).filter((j) => j.kind === "shorts" || j.kind === "short");
+const saJobs = () => (S.jobs || []).filter((j) => SA_KINDS.includes(j.kind));
 const saActive = (j) => j.status === "running" || j.status === "queued";
 // a render the Shorts tab made (app.js leaves its "Claude made a new version" banner to ours)
 const saOwnFile = (file) => (S.jobs || []).some((j) => j.kind === "short" && j.args_file === file);
@@ -47,7 +50,7 @@ async function loadShorts() {
 
 // from poll(): the jobs bar's shorts jobs keep the cards current; a finished one reloads the list or offers to watch
 function shortsPoll(jobs) {
-  const mine = (jobs || []).filter((j) => j.kind === "shorts" || j.kind === "short");
+  const mine = (jobs || []).filter((j) => SA_KINDS.includes(j.kind));
   if (SA.seen == null) {                                    // what had already finished when the app opened
     SA.seen = new Set(mine.filter((j) => !saActive(j)).map((j) => j.id));
   }
@@ -69,6 +72,12 @@ function shortsPoll(jobs) {
       banner(["Your Short is ready: " + j.result.file.split("/").pop() + " (" + fmt(j.result.duration) + ", also under Versions)", w, f]);
     } else if (j.kind === "short" && j.status === "error") {
       banner(["Making the Short didn't work: " + j.message]);
+    } else if (j.kind === "thumb" && j.status === "done") {
+      if (j.result) SA.thumbSel[j.result.short] = 0;
+      loadShorts();
+      setSaveState("Thumbnails ready: pick one on its Short", "ok");
+    } else if (j.kind === "thumb" && j.status === "error") {
+      banner(["Making the thumbnails didn't work: " + j.message]);
     }
   }
   const sig = mine.map((j) => j.id + j.status + Math.round((j.progress || 0) * 50) + (j.message || "")).join("|");
@@ -78,26 +87,75 @@ function shortsPoll(jobs) {
   }
 }
 
-/* ---------- preview on the player: plays the Short's stretch of the timeline, stops at its end ---------- */
+/* ---------- preview: plays the Short's pieces in their order. Lines from the timeline play on the player; a line
+   from an unused take plays its browser copy on the card. (Cutaways, captions and the crop are only in the made Short.) */
+function saSteps(x) {
+  const out = [];
+  const pieces = x.pieces && x.pieces.length ? x.pieces : [{ kind: "timeline", segs: [[x.start, x.end]] }];
+  pieces.forEach((pc, n) => (pc.segs || []).forEach(([a, e]) => out.push({ n, kind: pc.kind, src: pc.src, a, e })));
+  return out;
+}
 function saPreview(x) {
   if (SA.preview && SA.preview.id === x.id) return saStopPreview(true);
-  if (S.mode !== "edit") setMode("edit");
   saStopPreview(false);
-  SA.preview = { id: x.id, start: x.start, end: x.end };
-  seek(x.start);
-  play();
-  SA.timer = setInterval(() => {
-    if (!SA.preview) return;
-    if (S.mode !== "edit" || now() >= SA.preview.end - 0.02) saStopPreview(true);
-    else if (!isPlaying()) { SA.preview = null; clearInterval(SA.timer); renderShorts(); }
-  }, 80);
-  renderShorts();
+  SA.preview = { id: x.id, steps: saSteps(x), k: -1, piece: -1 };
+  saNextStep();
+  SA.timer = setInterval(saPreviewTick, 60);
+}
+// one video element, moved into the playing card on each render (moved in the same task, so it keeps playing)
+function saPreviewVideo() {
+  if (!SA.pv) { SA.pv = document.createElement("video"); SA.pv.className = "sa-pv"; SA.pv.playsInline = true; }
+  return SA.pv;
+}
+function saNextStep() {
+  const P = SA.preview;
+  if (!P) return;
+  P.k += 1;
+  const st = P.steps[P.k];
+  if (!st) return saStopPreview(true);
+  const changed = st.n !== P.piece;
+  P.piece = st.n;
+  if (st.kind === "source") {
+    const it = item(st.src);
+    if (!it || !playUrl(it)) return saNextStep();          // that take is gone: skip it
+    if (S.mode === "edit" && isPlaying()) pause();
+    P.src = playUrl(it);
+    renderShorts();
+    const v = saPreviewVideo();
+    if (v.getAttribute("src") !== P.src) v.src = P.src;
+    const go = () => { v.currentTime = st.a; v.play().catch(() => {}); };
+    if (v.readyState >= 1) go(); else v.onloadedmetadata = go;
+  } else {
+    if (S.mode !== "edit") setMode("edit");
+    P.src = null;
+    seek(st.a);
+    play();
+    if (changed) renderShorts();
+  }
+}
+function saPreviewTick() {
+  const P = SA.preview;
+  if (!P) return clearInterval(SA.timer);
+  const st = P.steps[P.k];
+  if (!st) return saStopPreview(true);
+  if (st.kind === "source") {
+    const v = saPreviewVideo();
+    if (v.currentTime >= st.e - 0.03 || v.ended) { v.pause(); saNextStep(); }
+  } else if (S.mode !== "edit") {
+    saStopPreview(true);
+  } else if (now() >= st.e - 0.03) {
+    saNextStep();
+  } else if (!isPlaying() && now() > st.a + 0.1) {         // paused by hand: stop following
+    saStopPreview(false);
+  }
 }
 function saStopPreview(doPause) {
   clearInterval(SA.timer);
-  if (SA.preview && doPause && isPlaying()) pause();
+  if (SA.pv) SA.pv.pause();
+  if (SA.preview && doPause && S.mode === "edit" && isPlaying()) pause();
+  const had = !!SA.preview;
   SA.preview = null;
-  if (doPause) renderShorts();
+  if (had) renderShorts();
 }
 
 async function saFind(quick) {
@@ -121,6 +179,84 @@ async function saMake(x) {
     renderShorts();
     renderJobs();
   } catch (e) { setSaveState("Couldn't make it: " + e.message, "err"); }
+}
+
+async function saThumbs(x) {
+  try {
+    const body = { id: x.id };
+    if (SA.thumbText[x.id] != null) body.text = SA.thumbText[x.id];
+    const j = await saPost("/api/short-thumbs", body);
+    S.jobs = (S.jobs || []).filter((q) => q.id !== j.id).concat([j]);
+    setSaveState("Looking for the best frames: follow it on its card", "ok");
+    renderShorts();
+    renderJobs();
+  } catch (e) { setSaveState("Couldn't start: " + e.message, "err"); }
+}
+
+async function saRetext(x, text) {
+  try {
+    const r = await saPost("/api/short-thumbs", { id: x.id, retext: true, text });
+    x.thumbs = r.thumbs;
+    delete SA.thumbText[x.id];
+    setSaveState(text ? "Thumbnail text changed" : "Thumbnail text taken off", "ok");
+    renderShorts();
+  } catch (e) { setSaveState("Couldn't change it: " + e.message, "err"); }
+}
+
+// the thumbnails made for a Short: the picks side by side, the chosen one big, and its words
+function saThumbBox(x, job) {
+  const th = x.thumbs;
+  const box = el("div", "sa-thumbs");
+  if (job) { box.appendChild(saBar(job)); return box; }
+  const list = (th && th.list) || [];
+  if (!list.length) return null;
+  const v = "?v=" + encodeURIComponent(th.made || "");
+  let sel = Math.min(SA.thumbSel[x.id] || 0, list.length - 1);
+  const plain = !!SA.thumbPlain[x.id] || !th.text;
+  const pic = (q) => fileUrl(plain ? q.clean : q.file) + v;
+  const big = el("img", "sa-thumb-big");
+  big.src = pic(list[sel]);
+  big.alt = "Thumbnail " + (sel + 1);
+  big.title = "Open it full size";
+  big.onclick = () => window.open(pic(list[sel]), "_blank");
+  const side = el("div", "sa-thumb-side");
+  const row = el("div", "sa-thumb-row");
+  list.forEach((q, n) => {
+    const b = el("button", "sa-thumb-pick" + (n === sel ? " on" : ""));
+    const im = el("img");
+    im.src = pic(q);
+    im.alt = "Thumbnail " + (n + 1);
+    b.appendChild(im);
+    b.title = "At " + fmt(q.t) + " in the Short · " + q.why;
+    b.onclick = () => { SA.thumbSel[x.id] = n; renderShorts(); };
+    row.appendChild(b);
+  });
+  side.appendChild(row);
+  const q = list[sel];
+  side.appendChild(el("div", "sa-why", (sel === 0 ? "Best pick" : "Pick " + (sel + 1)) + " · " + fmt(q.t) + " in · " + q.why));
+  const tx = el("input", "sa-focus");
+  tx.placeholder = "Words on it (empty = none)";
+  tx.value = SA.thumbText[x.id] != null ? SA.thumbText[x.id] : (th.text || "");
+  tx.oninput = () => { SA.thumbText[x.id] = tx.value; };
+  tx.onkeydown = (e) => { if (e.key === "Enter") saRetext(x, tx.value.trim()); };
+  side.appendChild(tx);
+  const btns = el("div", "sa-thumb-btns");
+  const up = el("button", "mini", "Change words");
+  up.title = "Put these words on the same frames (Enter does it too)";
+  up.onclick = () => saRetext(x, tx.value.trim());
+  btns.appendChild(up);
+  if (th.text) {
+    const pl = el("button", "mini", plain ? "With words" : "Without words");
+    pl.onclick = () => { SA.thumbPlain[x.id] = !plain; renderShorts(); };
+    btns.appendChild(pl);
+  }
+  const sh = el("button", "mini", "Show in folder");
+  sh.title = "The JPG to upload as the Short's thumbnail (1080 × 1920)";
+  sh.onclick = () => reveal(plain ? q.clean : q.file);
+  btns.appendChild(sh);
+  side.appendChild(btns);
+  box.append(big, side);
+  return box;
 }
 
 async function saStop(j) {
@@ -155,9 +291,9 @@ function renderShorts() {
 
   // what it does, and Find
   const head = el("div", "sa-head");
-  head.appendChild(el("p", "sa-intro", "Goes through your video and picks the moments that would make the best vertical Shorts: " +
-    "a hook in the first seconds, one complete thought, a payoff. Make this Short turns one into a 9:16 video with captions, " +
-    "using only what's in this video."));
+  head.appendChild(el("p", "sa-intro", "Goes through your whole video, including takes you didn't use, and plans the best vertical Shorts: " +
+    "a hook in the first seconds (it can come from later on), one complete thought, a payoff, cut tight. Make this Short builds one " +
+    "as a 9:16 video with captions, punch-ins, cutaways and music, using only what's in this project."));
   const focus = el("input", "sa-focus");
   focus.id = "saFocus";
   focus.placeholder = "Look for… (optional), e.g. the funniest bits, the big reveal";
@@ -203,7 +339,7 @@ function renderShorts() {
     (d.analyzed ? " · " + ago(Date.parse(d.analyzed)) : "") + (d.focus ? " · looking for: " + d.focus : "")));
   box.appendChild(st);
   if (d.note) box.appendChild(el("p", "ins-note", d.note));
-  if (d.stale) box.appendChild(el("p", "ins-note", "The timeline changed since these were found, so their times may have moved: Preview to check, or Find again."));
+  if (d.stale) box.appendChild(el("p", "ins-note", "The timeline changed since these were found, so their lines may have moved: Preview to check, or Find again."));
 
   // how to make them
   const opts = el("div", "sa-opts");
@@ -243,9 +379,13 @@ function saCard(x, jobs, earlier) {
   score.title = "How likely it is to do well as a Short (0-100)";
   const tt = el("div", "sa-tt");
   tt.appendChild(el("b", "sa-title", x.title || "Short"));
-  const span = el("button", "sa-span linklike", fmt(x.start) + " – " + fmt(x.end) + " · " + (x.len || x.end - x.start).toFixed(1) + " s");
-  span.title = "Go there on the timeline";
-  span.onclick = () => { if (S.mode !== "edit") setMode("edit"); pause(); seek(x.start); };
+  const pcs = x.pieces || [];
+  const len = x.len || (x.end - x.start) || 0;
+  const span = el("button", "sa-span linklike", (pcs.length > 1 ? pcs.length + " pieces · " : x.start != null ? fmt(x.start) + " – " + fmt(x.end) + " · " : "") +
+    len.toFixed(1) + " s");
+  const t0 = x.start != null ? x.start : null;
+  span.title = t0 != null ? "Go to its first line from the timeline" : "Its lines all come from unused takes";
+  span.onclick = () => { if (t0 == null) return; if (S.mode !== "edit") setMode("edit"); pause(); seek(t0); };
   tt.appendChild(span);
   top.append(score, tt);
   card.appendChild(top);
@@ -274,19 +414,56 @@ function saCard(x, jobs, earlier) {
     det.appendChild(el("div", null, x.text));
     card.appendChild(det);
   }
-  if ((x.cutaways || []).length) {
+  if (pcs.length > 1 || pcs.some((q) => q.kind === "source")) {   // how it's put together
+    const ol = el("ol", "sa-pieces");
+    const playing = SA.preview && SA.preview.id === x.id ? SA.preview.piece : -1;
+    pcs.forEach((q, n) => {
+      const li = el("li", n === playing ? "on" : null);
+      const b = el("button", "linklike", q.label || "Piece " + (n + 1));
+      if (q.kind === "timeline") {
+        b.title = "Go there on the timeline";
+        b.onclick = () => { if (S.mode !== "edit") setMode("edit"); pause(); seek(q.segs[0][0]); };
+      } else {
+        b.title = "From " + (q.name || "an unused take") + ": not on your timeline";
+        b.disabled = true;
+      }
+      li.appendChild(b);
+      li.appendChild(el("span", "sa-plen", " " + (q.len || 0).toFixed(1) + " s"));
+      if (q.text) li.title = q.text;
+      ol.appendChild(li);
+    });
+    card.appendChild(ol);
+  }
+  if (SA.preview && SA.preview.id === x.id && SA.preview.src) {
+    card.appendChild(saPreviewVideo());
+  }
+  const extras = [];
+  if ((x.cutaways || []).length) extras.push(x.cutaways.map((c) => c.name + " at " + fmt(c.t != null ? c.t : c.at - (x.start || 0))).join(" · "));
+  if (x.music) extras.push("music: " + x.music.name);
+  if ((x.sfx || []).length) extras.push(x.sfx.length + " sound effect" + (x.sfx.length === 1 ? "" : "s") + " (" + x.sfx.map((f) => f.name).join(", ") + ")");
+  if (extras.length) {
     const cu = el("div", "sa-cuts");
-    cu.appendChild(el("span", "sa-lbl", "Cutaways from this video: "));
-    cu.append(x.cutaways.map((c) => c.name + " at " + fmt(c.at)).join(" · "));
-    cu.title = x.cutaways.map((c) => c.name + (c.why ? ": " + c.why : "")).join("\n");
+    cu.appendChild(el("span", "sa-lbl", "Over it: "));
+    cu.append(extras.join(" · "));
+    cu.title = (x.cutaways || []).map((c) => c.name + (c.why ? ": " + c.why : "")).join("\n");
     card.appendChild(cu);
   }
   const btns = el("div", "sa-btns");
   const pv = el("button", "btn ghost small", SA.preview && SA.preview.id === x.id ? "■ Stop" : "▶ Preview");
-  pv.title = "Play this stretch of your timeline";
+  pv.title = "Play its lines in order (the made Short adds the cutaways, captions and crop)";
   pv.onclick = () => saPreview(x);
   btns.appendChild(pv);
   btns.appendChild(el("div", "spacer"));
+  const thumbing = !earlier && jobs.find((j) => j.kind === "thumb" && j.args_short === x.id && saActive(j));
+  if (!earlier) {
+    const has = x.thumbs && x.thumbs.list && x.thumbs.list.length;
+    const tb = el("button", "btn ghost small", "Thumbnail");
+    tb.disabled = !!thumbing;
+    tb.title = has ? "Look for the best frames again (replaces the thumbnails below)"
+      : "Finds the best frames inside this Short (your face, sharp, a big moment) and puts its hook on them, 1080 × 1920";
+    tb.onclick = () => saThumbs(x);
+    btns.appendChild(tb);
+  }
   const making = jobs.find((j) => j.kind === "short" && j.args_short === x.id && saActive(j));
   const mk = el("button", "btn accent small", (x.made || []).length ? "Make again" : "Make this Short");
   mk.disabled = !!making;
@@ -295,6 +472,8 @@ function saCard(x, jobs, earlier) {
   btns.appendChild(mk);
   card.appendChild(btns);
   if (making) card.appendChild(saBar(making));
+  const tbox = earlier ? null : saThumbBox(x, thumbing);
+  if (tbox) card.appendChild(tbox);
   for (const f of x.made || []) {
     const r = (S.renders || []).find((v) => v.file === f);
     if (!r) continue;                                   // deleted from renders/ since

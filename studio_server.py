@@ -19,6 +19,7 @@ Options: --port N, --no-browser, --projects DIR, --idle-exit MINUTES.
 
 import argparse
 import collections
+import copy
 import hashlib
 import json
 import platform
@@ -46,6 +47,7 @@ import grade  # noqa: E402  (FilmCraft's colour grade, ported: grade.py)
 import interchange  # noqa: E402  (timeline export for Premiere / Resolve: interchange.py)
 import styles  # noqa: E402  (styles learnt from other people's videos: styles.py)
 import shorts  # noqa: E402  (the Short analyzer: picks moments for vertical Shorts: shorts.py)
+import thumbnails  # noqa: E402  (a Short's thumbnails: its best frames, its hook on top: thumbnails.py)
 import studio_merge as sm  # noqa: E402  (the app's and Claude's saves merged clip by clip: studio_merge.py)
 import studio_update as su  # noqa: E402  (updates from GitHub Releases: studio_update.py)
 import studio_dev as sd  # noqa: E402  (the owner's Publish update, only in the git checkout: studio_dev.py)
@@ -604,7 +606,7 @@ def public_job(j):
     out["item"] = j["args"].get("item")
     if j["kind"] == "style":
         out["args_style"], out["args_ref"] = j["args"].get("style"), j["args"].get("ref")
-    if j["kind"] in ("short", "shorts"):
+    if j["kind"] in ("short", "shorts", "thumb"):
         out["args_short"], out["args_file"] = j["args"].get("short"), j["args"].get("file")
     if j["kind"] == "lesson":
         out["args_lesson"], out["args_video"], out["args_url"] = j["args"].get("lesson"), j["args"].get("video"), j["args"].get("url")
@@ -640,6 +642,8 @@ def job_worker():
                 lesson_job(job)
             elif job["kind"] == "short":
                 job["result"] = short_make(p, job)
+            elif job["kind"] == "thumb":
+                job["result"] = short_thumbs(p, job)
             job["status"], job["progress"] = "done", 1.0
             res = job.get("result") if isinstance(job.get("result"), dict) else {}
             activity("job", "done", "Finished: %s (%.1f s)%s" % (job["label"], time.time() - job["started"],
@@ -1161,7 +1165,7 @@ def guides_line(folder):
             "for an edit)." % " and ".join(parts))
 
 
-STOPPABLE = ("style", "lesson", "short")                        # a stopped study (or Short) leaves nothing half-written that matters
+STOPPABLE = ("style", "lesson", "short", "thumb")                      # a stopped study (or Short) leaves nothing half-written that matters
 CHILD_NAMES = ("ffmpeg.exe", "ffprobe.exe", "python.exe", "pythonw.exe", "cmd.exe", "node.exe")
 
 
@@ -2720,9 +2724,103 @@ def claude_answer(prompt, folder, job, settings):
     return str(ev.get("result") or ""), ev.get("total_cost_usd")
 
 
+def unused_takes(p: Path, edit, lib):
+    """The lines in the imported footage that aren't on the timeline (other takes, cut material) as sentences, each
+    with its file (src, name), times in that file and its loudness. Only videos with sound: a line from a sound-only
+    recording would have no picture."""
+    items = lib["items"]
+    covered = {}
+    for c in edit.get("main") or []:
+        covered.setdefault(c.get("src"), []).append((float(c.get("in") or 0), float(c.get("out") or 0)))
+    out = []
+    for iid in lib.get("order") or list(items):
+        it = items.get(iid)
+        if not it or it.get("status") != "ready" or it.get("kind") != "video" or not it.get("has_audio") or it.get("version"):
+            continue
+        tr = read_json(p / "transcripts" / (str(iid) + ".json")) or []
+        if isinstance(tr, dict):
+            tr = tr.get("words") or []
+        if not tr:
+            continue
+        try:
+            wave = make_wave(p, it)
+        except Exception:
+            wave = None
+        spans, ws, prev = covered.get(iid, []), [], None
+        for k, w in enumerate(tr):
+            if not isinstance(w, dict) or not str(w.get("text") or "").strip():
+                continue
+            st, en = float(w.get("start") or 0), float(w.get("end") or 0)
+            if any(a - 0.05 <= st < b + 0.05 for a, b in spans):
+                continue
+            x = {"t": st, "end": max(en, st + 0.05), "text": str(w["text"]).strip()}
+            if prev is not None and k != prev + 1:
+                x["brk"] = True                              # the words between are on the timeline
+            if wave:
+                seg = wave[int(st * 100):max(int(st * 100) + 1, int(en * 100))]
+                if seg:
+                    x["energy"] = sum(seg) / len(seg)
+            ws.append(x)
+            prev = k
+        for st in shorts.sentences(ws, rank=False) if len(ws) >= 3 else []:
+            if st["n"] >= 2:
+                out.append(dict(st, src=iid, name=str(it.get("name") or iid)))
+    for n, st in enumerate(out):
+        st["i"], st["id"] = n, "U%d" % n
+    return out
+
+
+def short_sounds(edit, lib):
+    """The music and sound effects the project has: on the timeline (with the stretch used) and imported. M1, M2…"""
+    items, out, seen = lib["items"], [], set()
+    voice = {c.get("src") for c in edit.get("main") or []} | {(c.get("voice") or {}).get("src") for c in edit.get("main") or []
+                                                               if isinstance(c.get("voice"), dict)}
+    for m in edit.get("music") or []:
+        it = items.get(m.get("src")) if isinstance(m, dict) else None
+        if not it or it.get("status") != "ready" or not it.get("has_audio"):
+            continue
+        ln = float(m.get("out") or 0) - float(m.get("in") or 0)
+        if ln < 0.2 or (m["src"], round(float(m.get("in") or 0))) in seen:
+            continue
+        seen.add((m["src"], round(float(m.get("in") or 0))))
+        out.append({"kind": "sound effect" if m.get("sfx") else "music", "len": round(ln, 2), "src": m["src"],
+                    "in": float(m.get("in") or 0), "desc": str(it.get("name") or m["src"])[:100]})
+    used = {x["src"] for x in out}
+    for iid in lib.get("order") or list(items):
+        it = items.get(iid)
+        if (not it or iid in used or iid in voice or it.get("status") != "ready" or it.get("kind") != "audio"
+                or not it.get("has_audio") or str(it.get("name") or "").startswith("Voice - ")):
+            continue
+        d = float(it.get("duration") or 0)
+        if d >= 0.2:
+            out.append({"kind": "sound effect" if d < 8 else "music", "len": round(d, 2), "src": iid, "in": 0.0,
+                        "desc": str(it.get("name") or iid)[:100]})
+    out = out[:60]
+    for n, m in enumerate(out):
+        m["id"] = "M%d" % (n + 1)
+    return out
+
+
+def short_moments(sents, takes, lay, items):
+    """The picture at each line ("S12", "U3"), for a cutaway showing another moment of the video."""
+    out = {}
+    for st in sents:
+        L = next((L for L in lay if L["start"] <= st["start"] < L["end"]), None)
+        it = items.get(L["c"]["src"]) if L else None
+        if it and it.get("kind") == "video":
+            src_t = L["c"]["in"] + (st["start"] - L["start"]) * L["speed"]
+            out["S%d" % st["i"]] = {"src": L["c"]["src"], "in": src_t, "len": min(5.0, float(it.get("duration") or 0) - src_t),
+                                    "desc": "the picture at %s: %s" % (shorts.fmt(st["start"]), st["text"][:60])}
+    for u in takes:
+        out[u["id"]] = {"src": u["src"], "in": u["start"], "len": 5.0,
+                        "desc": "the picture in %s at %s: %s" % (u["name"], shorts.fmt(u["start"]), u["text"][:50])}
+    return out
+
+
 def shorts_find(p: Path, job):
-    """Go through the video and keep the best moments for Shorts in shorts.json: Claude picks them (whole sentences,
-    15-60 s, a hook, a complete thought, a payoff), or a quick guess when Claude isn't there."""
+    """Go through the whole project and keep the best Shorts in shorts.json: Claude plans each as an edit decision
+    list (whole sentences from anywhere in the timeline and the unused takes, in the order that works, with the
+    project's pictures, music and sound effects over them), or a quick guess of single stretches without Claude."""
     q = job["args"]
     job["message"] = "reading the transcript"
     edit, lib = load_edit(p), load_library(p)
@@ -2735,10 +2833,14 @@ def shorts_find(p: Path, job):
     if len(words) < 25:
         raise ValueError("there's hardly anything said on the timeline (is the transcript still being made?): "
                          "the Short analyzer goes by what you say")
-    sents = shorts.sentences(words)
+    sents = shorts.sentences(words, rank=False)
+    job.update(progress=0.15, message="reading the unused takes")
+    takes = unused_takes(p, edit, lib)[:max(0, 1500 - len(sents))]
+    shorts.rank_energy(sents + takes)
     count = int(q.get("count") or 0)
     want = count or max(3, min(8, int(total // 120) + 3))
-    assets = short_assets(edit, lib)
+    assets, sounds = short_assets(edit, lib), short_sounds(edit, lib)
+    moments = short_moments(sents, takes, lay, items)
     focus = str(q.get("focus") or "").strip()[:300]
     by, note, model, cost, picks = "quick", "", "", None, None
     job.update(progress=0.25)
@@ -2749,37 +2851,47 @@ def shorts_find(p: Path, job):
             cs = claude_settings()
             model = claude_choice_text(cs)
             try:
-                text, cost = claude_answer(shorts.prompt(p.name, sents, assets, total, count, focus), str(p), job, cs)
-                picks = shorts.parse_answer(text, sents)
+                text, cost = claude_answer(shorts.prompt(p.name, sents, assets, total, count, focus, takes, sounds), str(p), job, cs)
+                picks = shorts.parse_answer(text, sents, takes)
                 by = "claude"
             except Exception as e:
                 if job.get("stop"):
                     raise
-                note = "Claude couldn't pick them (%s), so these are a quick guess." % str(e)[:200]
+                note = "Claude couldn't plan them (%s), so these are a quick guess." % str(e)[:200]
                 log_error("shorts", "Short analyzer: Claude failed, using the quick guess: %s" % str(e)[:300], traceback.format_exc())
         else:
             note = "Claude Code isn't %s, so these are a quick guess." % ("installed" if st.get("why") == "missing" else "signed in")
     if picks is None:
         job.update(progress=0.9, message="making a quick guess")
-        picks = shorts.quick_pick(sents, want)
-    found = shorts.finish(picks, sents, words, total, assets)
+        picks = shorts.from_quick(shorts.quick_pick(sents, want))
+    found = shorts.finish(picks, sents, words, total, assets, takes, sounds, moments)
     old = read_json(p / SHORTS_FILE) or {}
     earlier, matched = [], set()
-    for x in found:                                      # the same moment found again keeps the versions made of it
+
+    def same(o, x):
+        if o.get("sig") and x.get("sig"):
+            return o["sig"] == x["sig"]
+        return (o.get("start") is not None and x.get("start") is not None and abs(float(o["start"]) - x["start"]) < 0.6
+                and abs(float(o.get("end") or -9) - float(x.get("end") or -9)) < 0.6 and len(x.get("pieces") or []) <= 1)
+    for x in found:                                      # the same Short found again keeps the versions made of it
         for o in (old.get("shorts") or []) + (old.get("earlier") or []):
-            if abs(float(o.get("start", -9)) - x["start"]) < 0.6 and abs(float(o.get("end", -9)) - x["end"]) < 0.6:
+            if same(o, x):
                 x["made"] = o.get("made") or []
+                if o.get("thumbs"):
+                    x["thumbs"] = o["thumbs"]
                 matched.add(id(o))
     for o in (old.get("shorts") or []) + (old.get("earlier") or []):
         if o.get("made") and id(o) not in matched:       # a Short made earlier but not found this time stays listed
             earlier.append(dict(o, id="e%d" % (len(earlier) + 1)))
-    doc = {"version": 1, "analyzed": now_iso(), "by": by, "model": model if by == "claude" else "", "note": note,
+    doc = {"version": 2, "analyzed": now_iso(), "by": by, "model": model if by == "claude" else "", "note": note,
            "focus": focus, "cost": cost, "edit_rev": edit.get("rev"), "edit_updated": edit.get("updated"),
-           "duration": r3(total), "sentences": len(sents), "shorts": found, "earlier": earlier[:20]}
+           "duration": r3(total), "sentences": len(sents), "takes": len(takes), "pictures": len(assets),
+           "sounds": len(sounds), "shorts": found, "earlier": earlier[:20]}
     write_json(p / SHORTS_FILE, doc)
-    activity("server", "shorts", "Short analyzer found %d Shorts (%s)%s" % (
-        len(found), model if by == "claude" else "quick guess", ": " + note if note else ""), "info",
-        "\n".join("%s-%s %d %s" % (shorts.fmt(x["start"]), shorts.fmt(x["end"]), x["score"], x["title"]) for x in found))
+    activity("server", "shorts", "Short analyzer planned %d Shorts (%s) from %d lines on the timeline and %d in unused takes%s" % (
+        len(found), model if by == "claude" else "quick guess", len(sents), len(takes), ": " + note if note else ""), "info",
+        "\n".join("%d %s (%s): %s" % (x["score"], x["title"], shorts.fmt(x["len"]), "; ".join(q_["label"] for q_ in x["pieces"]))
+                  for x in found))
     return {"count": len(found), "by": by}
 
 
@@ -2873,39 +2985,94 @@ def subject_x(p: Path, it, t0, t1, crop):
     return round((k + win / 2.0) / n, 3)
 
 
-def short_make(p: Path, job):
-    """Make one Short: its stretch of the timeline as a little timeline of its own (the clips with everything on them,
-    the B-roll and music over it, cutaways from elsewhere in the video, captions from the transcript, the hook line),
-    cropped around him (his face, or what moves; fitted over a blur where nothing stands out) and rendered vertical
-    into renders/."""
-    q = job["args"]
+def short_pieces(sh):
+    """A Short's pieces; one from before edit lists (a single stretch) becomes one timeline piece."""
+    if sh.get("pieces"):
+        return sh["pieces"]
+    return [{"kind": "timeline", "segs": [[float(sh["start"]), float(sh["end"])]], "label": "Whole stretch from %s" % shorts.fmt(sh["start"])}]
+
+
+def find_short(p: Path, sid):
     doc = read_json(p / SHORTS_FILE) or {}
-    sh = next((x for x in (doc.get("shorts") or []) + (doc.get("earlier") or []) if x.get("id") == q.get("short")), None)
+    sh = next((x for x in (doc.get("shorts") or []) + (doc.get("earlier") or []) if x.get("id") == sid), None)
     if not sh:
         raise ValueError("that Short isn't in the list any more: find Shorts again")
-    W, H = SHORT_SIZES.get(str(q.get("size") or "1080"), SHORT_SIZES["1080"])
-    edit, lib = load_edit(p), load_library(p)
+    return sh
+
+
+def short_timeline(p: Path, sh, W, H, edit, lib, captions=True, hook=True, job=None):
+    """A Short's own timeline from its edit list: each piece's stretches (from the timeline, with everything on its
+    clips and the B-roll over them, or from an unused take) back to back, a punch-in where two pieces of the same
+    footage meet, the cutaways, music bed and sound effects, captions from the transcript and the hook line; each
+    clip cropped around him (his face, or what moves; fitted over a blur where nothing stands out). -> (sub, pieces)"""
+    job = job if job is not None else {"args": {}}
     items = lib["items"]
     main = [c for c in edit.get("main") or [] if c.get("src") in items and c["out"] > c["in"]]
     lay, total = clip_layout(main, items)
-    t0, t1 = max(0.0, float(sh["start"])), min(total, float(sh["end"]))
-    if t1 - t0 < 3:
-        raise ValueError("this Short's stretch isn't on the timeline any more (it's %s long now): find Shorts again" % shorts.fmt(total))
-    job["message"] = "cutting %s-%s" % (shorts.fmt(t0), shorts.fmt(t1))
-    sub_main = shorts.slice_main(lay, t0, t1)
-    gone = [c for c in sub_main if (items.get(c["src"]) or {}).get("status") == "deleted"]
-    if gone or not sub_main:
-        raise ValueError("this stretch uses media you deleted: put other clips in their place first")
+    pieces = short_pieces(sh)
     ready = lambda b: (items.get(b.get("src")) or {}).get("status") == "ready" and not b.get("template")
-    sub = {"version": 1, "main": sub_main, "broll": shorts.slice_track(edit.get("broll"), t0, t1, ready),
-           "music": shorts.slice_track(edit.get("music"), t0, t1, ready), "text": [], "markers": []}
-    _, sub_total = clip_layout(sub_main, items)
-    by_id = {b.get("id"): b for b in edit.get("broll") or [] if isinstance(b, dict)}
-    for cu in sh.get("cutaways") or []:                  # other moments of the video, over the words that name them
-        it = items.get(cu.get("src"))
-        if not it or it.get("status") != "ready":
+    tpl = {}
+    for c in main:                                       # an unused take gets the key and grade its footage has
+        tpl.setdefault(c["src"], c)
+    job["message"] = "cutting %d piece%s" % (len(pieces), "" if len(pieces) == 1 else "s")
+    runs = []                                            # pieces that carry straight on play as one stretch
+    for pc in pieces:
+        for a, e in pc.get("segs") or []:
+            a, e = float(a), float(e)
+            r = runs[-1] if runs else None
+            if r and r[0].get("kind") == pc.get("kind") and r[0].get("src") == pc.get("src") and abs(a - r[2]) < 0.06:
+                r[2] = max(r[2], e)
+            else:
+                runs.append([pc, a, e])
+    sub_main, sub_broll, cursor, prev_src, zoomed, used = [], [], 0.0, None, False, []
+    for pc, a, e in runs:
+        if pc.get("kind") == "source":
+            it = items.get(pc.get("src"))
+            if not it or it.get("status") != "ready":
+                raise ValueError("a line of this Short comes from %s, which isn't in the project any more: find Shorts again"
+                                 % (pc.get("name") or "an import"))
+            e = min(e, float(it.get("duration") or e))
+            if e - a < 0.2:
+                continue
+            c = {"src": pc["src"], "in": round(a, 3), "out": round(e, 3)}
+            for k in ("key", "grade", "color", "clean", "volume"):
+                if k in tpl.get(pc["src"], {}):
+                    c[k] = copy.deepcopy(tpl[pc["src"]][k])
+            clips = [c]
+        else:
+            a, e = max(0.0, a), min(total, e)
+            if e - a < 0.2:
+                continue
+            clips = shorts.slice_main(lay, a, e)
+            for b in shorts.slice_track(edit.get("broll"), a, e, ready):     # its B-roll comes along
+                b["at"] = round(b["at"] + cursor, 3)
+                sub_broll.append(b)
+        if not clips:
             continue
-        at = round(float(cu["at"]) - t0, 3)
+        if [c for c in clips if (items.get(c["src"]) or {}).get("status") == "deleted"]:
+            raise ValueError("this Short uses media you deleted: put other clips in their place first")
+        for c in clips:
+            c["id"] = "c" + uuid.uuid4().hex[:6]
+        # a jump cut (the same footage either side): alternate a punch-in, so it reads as a cut, not a glitch
+        zoomed = (not zoomed) if prev_src == clips[0]["src"] and sub_main else False
+        if zoomed:
+            for c in clips:
+                c.setdefault("zoom", {"from": 1.12, "to": 1.12, "x": 0.5, "y": 0.4})
+        sub_main += clips
+        cursor += clip_layout(clips, items)[1]
+        prev_src = clips[-1]["src"]
+        used.append((pc.get("kind"), a, e))
+    if not sub_main:
+        raise ValueError("none of this Short's lines are in the project any more: find Shorts again")
+    _, sub_total = clip_layout(sub_main, items)
+    sub = {"version": 1, "main": sub_main, "broll": sub_broll, "music": [], "text": [], "markers": []}
+    by_id = {b.get("id"): b for b in edit.get("broll") or [] if isinstance(b, dict)}
+    legacy0 = float(sh.get("start") or 0)
+    for cu in sh.get("cutaways") or []:                  # other pictures of the project, over the words that name them
+        it = items.get(cu.get("src"))
+        if not it or it.get("status") != "ready" or it.get("kind") not in ("video", "image"):
+            continue
+        at = round(float(cu["t"]) if "t" in cu else float(cu["at"]) - legacy0, 3)
         ln = round(min(float(cu["len"]), sub_total - 0.3 - at), 3)
         if at < 1.0 or ln < 1.0 or any(not (at + ln <= b["at"] or at >= b["at"] + b["out"] - b["in"]) for b in sub["broll"]):
             continue
@@ -2919,10 +3086,35 @@ def short_make(p: Path, job):
             src_info = {k: v for k, v in f.items() if k != "alts"}
         sub["broll"].append({"id": "b" + uuid.uuid4().hex[:6], "src": cu["src"], "at": at, "in": round(inn, 3),
                              "out": round(inn + ln, 3), "source": src_info})
-    if q.get("captions", True):
+    m = sh.get("music") if isinstance(sh.get("music"), dict) else None
+    one_span = len(used) == 1 and used[0][0] != "source"
+    if not m and not one_span:                           # no bed chosen: the timeline's own music, if it has one
+        beds = [x for x in edit.get("music") or [] if isinstance(x, dict) and not x.get("sfx") and ready(x)]
+        if beds:
+            x = max(beds, key=lambda x: x["out"] - x["in"])
+            m = {"src": x["src"], "in": x["in"], "name": (items.get(x["src"]) or {}).get("name")}
+    mi = items.get((m or {}).get("src"))
+    if mi and mi.get("status") == "ready" and mi.get("has_audio"):
+        inn = float(m.get("in") or 0)
+        ln = min(sub_total, float(mi.get("duration") or 0) - inn)
+        if ln > 1:
+            sub["music"].append({"id": "m" + uuid.uuid4().hex[:6], "src": m["src"], "at": 0, "in": round(inn, 3),
+                                 "out": round(inn + ln, 3), "gain": -18})
+    elif one_span:                                       # a single stretch keeps the music it had on the timeline
+        a, e = used[0][1], used[0][2]
+        sub["music"] = shorts.slice_track(edit.get("music"), a, e, ready)
+    for fx in sh.get("sfx") or []:
+        it = items.get(fx.get("src"))
+        if it and it.get("status") == "ready" and it.get("has_audio") and float(fx["t"]) < sub_total - 0.2:
+            ln = min(float(fx.get("len") or 1), float(it.get("duration") or 0) - float(fx.get("in") or 0), sub_total - float(fx["t"]))
+            if ln > 0.1:
+                sub["music"].append({"id": "m" + uuid.uuid4().hex[:6], "src": fx["src"], "at": round(float(fx["t"]), 3),
+                                     "in": round(float(fx.get("in") or 0), 3), "out": round(float(fx.get("in") or 0) + ln, 3),
+                                     "gain": -6, "fade": 0.01, "sfx": True})
+    if captions:
         words, _, _ = timeline_words(p, sub_main, items)
         sub["text"] += shorts.caption_entries(words, sub_total)
-    if q.get("hook", True):
+    if hook:
         sub["text"] = shorts.hook_entry(sh.get("hook"), sub_total) + sub["text"]
     job.update(progress=0.02, message="finding you in each shot")
     faces = {}
@@ -2941,6 +3133,19 @@ def short_make(p: Path, job):
         c["reframe"] = {"x": faces[k]} if faces[k] is not None else {"fit": "blur"}
         job["progress"] = 0.02 + 0.08 * (n + 1) / len(sub_main)
     sub["export"] = {"height": H, "width": W, "fps": 30, "loudnorm": True, "fill": True, "broll_fit": "blur"}
+    return sub, pieces
+
+
+def short_make(p: Path, job):
+    """Make one Short from its edit list (short_timeline) and render it vertical into renders/."""
+    q = job["args"]
+    sh = find_short(p, q.get("short"))
+    W, H = SHORT_SIZES.get(str(q.get("size") or "1080"), SHORT_SIZES["1080"])
+    edit, lib = load_edit(p), load_library(p)
+    items = lib["items"]
+    sub, pieces = short_timeline(p, sh, W, H, edit, lib, q.get("captions", True), q.get("hook", True), job)
+    sub_main = sub["main"]
+    _, sub_total = clip_layout(sub_main, items)
     (p / "renders").mkdir(exist_ok=True)
     base = "%s-short-%s" % (slug(p.name), slug(sh.get("title") or sh["id"]).lower()[:40].strip("-") or sh["id"])
     n = 1
@@ -2952,25 +3157,182 @@ def short_make(p: Path, job):
     export_edit(p, sub, lib, out, lambda f: job.update(progress=0.1 + 0.9 * f))
     rel = "renders/" + out.name
     faced = sum(1 for c in sub_main if isinstance(c.get("reframe"), dict) and "x" in c["reframe"])
+    extras = [x for x in (", captions" if q.get("captions", True) else "",
+                          ", %d cutaway%s" % (len(sub["broll"]), "" if len(sub["broll"]) == 1 else "s") if sub["broll"] else "",
+                          ", music" if any(not x.get("sfx") for x in sub["music"]) else "",
+                          ", %d sound effect%s" % (len(sh.get("sfx") or []), "" if len(sh.get("sfx") or []) == 1 else "s") if sh.get("sfx") else "")]
     write_json(out.with_suffix(".json"), {
         "source": str(p / SHORTS_FILE),
-        "how": "Edit Studio's Short analyzer (studio_server.py short_make): the timeline from %s to %s cut into its own "
-               "timeline (\"edit\" below) and rendered by export_edit at %dx%d" % (shorts.fmt(t0), shorts.fmt(t1), W, H),
-        "about": "Vertical Short %dx%d, %s: %s%s%s" % (W, H, shorts.fmt(sub_total), sh.get("title") or "",
-                                                     ", captions" if q.get("captions", True) else "",
-                                                     ", %d cutaway%s" % (len(sub["broll"]), "" if len(sub["broll"]) == 1 else "s") if sub["broll"] else ""),
+        "how": "Edit Studio's Short analyzer (studio_server.py short_make): its edit list (%s) built into its own timeline "
+               "(\"edit\" below) and rendered by export_edit at %dx%d" % ("; ".join(pc.get("label") or "" for pc in pieces), W, H),
+        "about": "Vertical Short %dx%d, %s, %d piece%s: %s%s" % (W, H, shorts.fmt(sub_total), len(pieces), "" if len(pieces) == 1 else "s",
+                                                             sh.get("title") or "", "".join(extras)),
         "request": "Short analyzer: make this Short (%s)" % (sh.get("title") or sh["id"]),
-        "short": {k: sh.get(k) for k in ("id", "start", "end", "title", "hook", "why", "score")},
+        "short": {k: sh.get(k) for k in ("id", "title", "hook", "why", "score", "pieces")},
         "edit": sub})
     with _lock:                                          # note the version on its Short
         d = read_json(p / SHORTS_FILE) or {}
         for x in (d.get("shorts") or []) + (d.get("earlier") or []):
-            if x.get("id") == sh["id"] and abs(float(x.get("start", -9)) - float(sh["start"])) < 0.01:
-                x["made"] = [m for m in x.get("made") or [] if m != rel] + [rel]
+            if x.get("id") == sh["id"] and x.get("sig") == sh.get("sig") and x.get("start") == sh.get("start"):
+                x["made"] = [m_ for m_ in x.get("made") or [] if m_ != rel] + [rel]
         write_json(p / SHORTS_FILE, d)
-    activity("server", "shorts", "Made the Short %s (%s, %d of %d shots cropped around you, the rest fitted over a blur)" % (
-        out.name, shorts.fmt(sub_total), faced, len(sub_main)))
+    activity("server", "shorts", "Made the Short %s (%s from %d pieces, %d of %d shots cropped around you, the rest fitted over a blur)" % (
+        out.name, shorts.fmt(sub_total), len(pieces), faced, len(sub_main)))
     return {"file": rel, "short": sh["id"], "duration": r3(sub_total), "width": W, "height": H}
+
+
+# ---------- a Short's thumbnail: the best frames inside it, with its hook on top (thumbnails.py) ----------
+THUMBS_DIR = "renders/thumbnails"                # a folder of its own, so Versions doesn't list them
+THUMB_SIZE = (1080, 1920)                        # what YouTube asks for a Short's thumbnail
+
+
+def thumb_sub(sub):
+    """The Short's timeline for its thumbnails: just the picture (no words, no credits, no sound)."""
+    sub = copy.deepcopy(sub)
+    sub.update(text=[], music=[], export=dict(sub["export"], loudnorm=False))
+    for b in sub.get("broll") or []:
+        for k in ("found", "source"):
+            if isinstance(b.get(k), dict):
+                b[k]["hide_credit"] = True
+    return sub
+
+
+def short_frame_edit(sub, items, t):
+    """One moment of a Short's picture (thumb_sub) as a tiny timeline of its own: exactly what the Short shows there."""
+    lay, total = clip_layout(sub["main"], items)
+    t = max(0.0, min(t, total - 0.55))
+    main = shorts.slice_main(lay, t, t + 0.5)
+    L = next((L for L in lay if L["start"] <= t < L["end"]), None)
+    z = L["c"].get("zoom") if L else None
+    if main and isinstance(z, dict) and z.get("from") != z.get("to"):   # a slow push: hold the size it has at t
+        f = (t - L["start"]) / max(0.01, L["len"])
+        v = round(float(z.get("from") or 1) + (float(z.get("to") or 1) - float(z.get("from") or 1)) * f, 4)
+        main[0]["zoom"] = dict(z, **{"from": v, "to": v})
+    return dict(sub, main=main, broll=shorts.slice_track(sub.get("broll"), t, t + 0.5, lambda b: True))
+
+
+def scan_frames(p: Path, sub, lib, out: Path, fps, size, on_progress=None):
+    """The Short's whole picture rendered small at a few frames a second (what a viewer sees: crop, presenter, B-roll,
+    zoom), as BGR arrays; frame k is second k / fps."""
+    import numpy as np
+    w, h = size
+    export_edit(p, sub, lib, out, on_progress, _mode="video", _frame=(w, h, fps))
+    r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
+                       capture_output=True, creationflags=NO_WINDOW, timeout=600)
+    out.unlink(missing_ok=True)
+    n = len(r.stdout) // (w * h * 3)
+    return list(np.frombuffer(r.stdout[:n * w * h * 3], np.uint8).reshape(n, h, w, 3)) if n else []
+
+
+def thumb_text(sh, q):
+    t = q.get("text")
+    return " ".join(str(t if isinstance(t, str) else (sh.get("hook") or sh.get("title") or "")).split())[:80]
+
+
+def save_thumbs(p: Path, sh, thumbs):
+    with _lock:
+        d = read_json(p / SHORTS_FILE) or {}
+        for x in (d.get("shorts") or []) + (d.get("earlier") or []):
+            if x.get("id") == sh["id"] and x.get("sig") == sh.get("sig") and x.get("start") == sh.get("start"):
+                x["thumbs"] = thumbs
+        write_json(p / SHORTS_FILE, d)
+
+
+def short_retext(p: Path, q):
+    """New words on a Short's thumbnails, on the frames already picked (a second, no new render)."""
+    sh = find_short(p, q.get("id"))
+    th = sh.get("thumbs") if isinstance(sh.get("thumbs"), dict) else None
+    if not th or not th.get("list"):
+        raise ValueError("make its thumbnails first")
+    text = thumb_text(sh, q)
+    for x in th["list"]:
+        frame = p / x.get("frame", "")
+        if not x.get("frame") or not frame.is_file():
+            raise ValueError("its frames are gone: click Make thumbnails again")
+        thumbnails.compose(frame, text, p / x["file"] if text else None, p / x["clean"])
+    th.update(text=text, made=now_iso())
+    save_thumbs(p, sh, th)
+    activity("server", "shorts", "New words on the thumbnails of %s: %s" % (sh.get("title") or sh["id"], text or "(none)"))
+    return th
+
+
+def short_thumbs(p: Path, job):
+    """The Short's best frames as thumbnails: render its picture small at a few frames a second, score each frame (a
+    face, eyes open, a smile, sharp, colourful, well exposed, a loud moment), keep a few different ones, render each
+    full size exactly as the Short shows it and set the hook on it. Saved in renders/thumbnails/, listed on the Short."""
+    q = job["args"]
+    sh = find_short(p, q.get("short"))
+    W, H = THUMB_SIZE
+    edit, lib = load_edit(p), load_library(p)
+    items = lib["items"]
+    job["message"] = "putting the Short together"
+    sub, pieces = short_timeline(p, sh, W, H, edit, lib, captions=False, hook=False, job=job)
+    pic = thumb_sub(sub)
+    lay, total = clip_layout(pic["main"], items)
+    words, _, _ = timeline_words(p, pic["main"], items, energy=True)
+    frames = p / THUMBS_DIR / ".frames"
+    frames.mkdir(parents=True, exist_ok=True)
+    base = "%s-%s" % (slug(p.name), slug(sh.get("title") or sh["id"]).lower()[:40].strip("-") or sh["id"])
+    fps = round(1.0 / max(0.33, total / 80.0), 3)
+    job["message"] = "looking through the Short"
+    imgs = scan_frames(p, pic, lib, frames / (base + "-scan.mp4"), fps, (360, 640),
+                       lambda f: job.update(progress=0.1 + 0.35 * f))
+    if job.get("stop"):
+        raise RuntimeError("stopped")
+    if not imgs:
+        raise ValueError("couldn't read the pictures in this Short")
+    cuts = [L["start"] for L in lay] + [float(b["at"]) + k * (float(b["out"]) - float(b["in"]))
+                                         for b in pic.get("broll") or [] for k in (0, 1)]
+
+    def energy(t):
+        w = next((w for w in words if w["t"] <= t <= w["end"]), None)
+        if w:
+            return w.get("energy") or 0
+        near = [w for w in words if abs(w["t"] - t) < 0.4 or abs(w["end"] - t) < 0.4]
+        return 0.6 * max((w.get("energy") or 0) for w in near) if near else 0
+
+    def role(t):
+        pc = next((pc for pc in pieces if float(pc.get("at") or 0) <= t < float(pc.get("at") or 0) + float(pc.get("len") or 0)), None)
+        return (pc or {}).get("role") or ""
+    cands = []
+    for k, img in enumerate(imgs):
+        t = round(k / fps, 3)
+        if t < 0.2 or t > total - 0.4 or any(abs(t - c) < 0.2 for c in cuts):   # a cut or a transition: skip it
+            continue
+        cands.append({"t": t, "energy": energy(t), "role": role(t), "m": thumbnails.score(img)})
+        job.update(progress=0.45 + 0.1 * (k + 1) / len(imgs), message="scoring %d moments" % len(imgs))
+    best = thumbnails.pick(cands, n=4, gap=max(1.5, total / 12.0))
+    if not best:
+        raise ValueError("couldn't read the pictures in this Short")
+    text = thumb_text(sh, q)
+    old = (sh.get("thumbs") or {}).get("list") or [] if isinstance(sh.get("thumbs"), dict) else []
+    made = []
+    for n, c in enumerate(sorted(best, key=lambda c: -c["total"])):
+        job.update(progress=0.55 + 0.43 * n / len(best), message="rendering thumbnail %d of %d" % (n + 1, len(best)))
+        tmp = frames / ("%s-%d.mp4" % (base, n + 1))
+        png = frames / ("%s-%d.png" % (base, n + 1))
+        export_edit(p, short_frame_edit(pic, items, c["t"]), lib, tmp, None, _mode="video", _frame=(W, H, 30), _frames=1)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(tmp), "-frames:v", "1", str(png)],
+                       capture_output=True, creationflags=NO_WINDOW, timeout=120)
+        tmp.unlink(missing_ok=True)
+        if not png.is_file():
+            continue
+        rel = "%s/%s-thumb%d" % (THUMBS_DIR, base, n + 1)
+        thumbnails.compose(png, text, p / (rel + ".jpg") if text else None, p / (rel + "-clean.jpg"))
+        made.append({"file": rel + ".jpg", "clean": rel + "-clean.jpg", "frame": png.relative_to(p).as_posix(),
+                     "t": c["t"], "score": c["total"], "why": c["why"]})
+    if not made:
+        raise RuntimeError("couldn't render the thumbnails (see studio-errors.log)")
+    keep = {f for x in made for f in (x["file"], x["clean"], x["frame"])}
+    for x in old:                                        # a set made before with more frames: drop the extras
+        for f in (x.get("file"), x.get("clean"), x.get("frame")):
+            if f and f not in keep and f.startswith(THUMBS_DIR + "/"):
+                (p / f).unlink(missing_ok=True)
+    th = {"made": now_iso(), "text": text, "list": made, "looked": len(cands)}
+    save_thumbs(p, sh, th)
+    activity("server", "shorts", "Made %d thumbnails for the Short %s from %d moments" % (len(made), sh.get("title") or sh["id"], len(cands)),
+             "info", "\n".join("%s at %s (%d): %s" % (x["file"], shorts.fmt(x["t"]), x["score"], x["why"]) for x in made))
+    return {"short": sh["id"], "count": len(made), "file": made[0]["file"] if text else made[0]["clean"]}
 
 
 # ---------- HTTP ----------
@@ -3588,6 +3950,15 @@ class Handler(BaseHTTPRequestHandler):
                                                          short=sh["id"], size=str(q.get("size") or "1080"),
                                                          captions=q.get("captions", True) is not False,
                                                          hook=q.get("hook", True) is not False)))
+            if path == "/api/short-thumbs":
+                q = self.read_body_json()
+                if q.get("retext"):                          # new words on the frames already picked: right away
+                    return self.send_json({"thumbs": short_retext(PROJECT, q)})
+                sh = find_short(PROJECT, q.get("id"))
+                cur = next((j for j in _jobs.values() if j["kind"] == "thumb" and j["project"] == PROJECT.name
+                            and j["args"].get("short") == sh["id"] and j["status"] in ("queued", "running")), None)
+                return self.send_json(public_job(cur or add_job("thumb", PROJECT, "Thumbnails: " + (sh.get("title") or sh["id"])[:50],
+                                                                short=sh["id"], text=q.get("text"))))
             if path == "/api/import-cancel":
                 return self.send_json(cancel_import(PROJECT, str(self.read_body_json().get("id") or "")))
             if path == "/api/retry":

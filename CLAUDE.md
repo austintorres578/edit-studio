@@ -280,6 +280,12 @@ and renders it with `export` `{width, height, fill, broll_fit: "blur"}` to `rend
 with its sidecar (the Short's timeline is under `edit` in it). Rebuild one by passing that `edit` to `export_edit`.
 When Alex asks for a Short himself ("make a Short of the bit about X"), find the moment in `shorts.json` and start
 the same job, or build it the same way through the youtube-edit skill for animated captions and graphics.
+**Thumbnail** (`POST /api/short-thumbs` `{id, text?}`, a "thumb" job; `{id, text, retext: true}` just rewrites the
+words) builds the Short's timeline (`short_timeline`, no captions), scores a frame every ~0.4 s in its 9:16 crop
+(`thumbnails.py`: face size, eyes, smile, sharpness, colour, exposure, plus loudness and the piece's role), keeps the
+4 best that differ, renders each through `export_edit` exactly as the Short shows it and sets the hook on it. Files:
+`renders/thumbnails/<project>-<title>-thumb<N>.jpg` (with words) and `…-clean.jpg`, the raw frame in `.frames/`;
+listed on the Short as `thumbs: {made, text, looked, list: [{file, clean, frame, t, score, why}]}`.
 
 ## Styles (learning from other people's videos)
 

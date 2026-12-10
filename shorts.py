@@ -1,10 +1,12 @@
 """Short analyzer: find the moments of a video that make good vertical Shorts, and turn one into a short timeline.
 
-The server (studio_server.py, "Short analyzer") gathers the words on the timeline, the sound's energy and the video's
-own B-roll and imports, then either asks Claude to pick the moments (prompt / parse_answer) or makes a quick guess
-(quick_pick). Every Short starts and ends on whole sentences, so nothing is ever cut mid-word. make_short_edit slices
-the timeline into the Short's own little timeline (cutaways from elsewhere in the video, captions from the transcript),
-which export_edit renders at 9:16."""
+The server (studio_server.py, "Short analyzer") gathers every line said in the project (the timeline's, "S<n>", and
+the unused takes in the imported footage, "U<n>"), the sound's energy, and every picture, music track and sound effect
+the project has. Claude plans each Short as an edit decision list (prompt / parse_answer): pieces of whole sentences
+from anywhere, in the order they play (a hook from later, the setup, the payoff), with cutaways, a music bed and sound
+effects over them. Without Claude a quick guess picks single stretches (quick_pick). finish() turns either into
+pieces with exact times, cut tight around the sentences (never mid-word); the server builds the Short's own timeline
+from them, which export_edit renders at 9:16."""
 import copy
 import json
 import re
@@ -33,10 +35,17 @@ def fmt(t):
     return "%d:%04.1f" % (int(t // 60), t - 60 * int(t // 60))
 
 
+def mmss(t):
+    t = int(max(0.0, float(t)))
+    return "%d:%02d" % (t // 60, t % 60)
+
+
 # ---------- words -> sentences ----------
-def sentences(words):
-    """[{t, end, text, energy?}] on the timeline -> [{i, a, b, start, end, text, n, energy}] (a..b = word indices).
-    A sentence ends at . ? ! (or a long pause); a run-on is broken at its biggest pause."""
+def sentences(words, rank=True):
+    """[{t, end, text, energy?, brk?}] -> [{i, a, b, start, end, pad0, pad1, text, n, energy}] (a..b = word indices,
+    pad0 / pad1 = where the word before ends and the word after starts, None at a break). A sentence ends at . ? !
+    (or a long pause, or a word marked brk: the next word isn't next in the recording); a run-on is broken at its
+    biggest pause. rank: energy as a percentile among these sentences."""
     out, cur = [], []
 
     def close(ws):
@@ -51,18 +60,26 @@ def sentences(words):
     for k, w in enumerate(words):
         cur.append(w)
         nxt = words[k + 1] if k + 1 < len(words) else None
-        if re.search(r"[.?!]['\"”)]*$", w["text"].strip()) or not nxt or nxt["t"] - w["end"] > SENTENCE_GAP:
+        if (re.search(r"[.?!]['\"”)]*$", w["text"].strip()) or not nxt or nxt.get("brk")
+                or nxt["t"] - w["end"] > SENTENCE_GAP):
             close(cur)
             cur = []
     close(cur)
     res, pos = [], 0
     for i, ws in enumerate(out):
         en = [w["energy"] for w in ws if w.get("energy") is not None]
-        res.append({"i": i, "a": pos, "b": pos + len(ws) - 1, "start": ws[0]["t"], "end": ws[-1]["end"],
+        a, b = pos, pos + len(ws) - 1
+        res.append({"i": i, "a": a, "b": b, "start": ws[0]["t"], "end": ws[-1]["end"],
+                    "pad0": words[a - 1]["end"] if a > 0 and not words[a].get("brk") else None,
+                    "pad1": words[b + 1]["t"] if b + 1 < len(words) and not words[b + 1].get("brk") else None,
                     "text": " ".join(w["text"].strip() for w in ws).strip(), "n": len(ws),
                     "energy": round(sum(en) / len(en), 1) if en else None})
         pos += len(ws)
-    # energy as a percentile among the sentences (0-100): loud for this video, not loud in absolute terms
+    return rank_energy(res) if rank else res
+
+
+def rank_energy(res):
+    """Energy as a percentile among the sentences (0-100): loud for this video, not loud in absolute terms."""
     vals = sorted(s["energy"] for s in res if s["energy"] is not None)
     for s in res:
         if s["energy"] is not None and len(vals) > 1:
@@ -185,117 +202,255 @@ def quick_pick(sents, want):
     return out
 
 
-# ---------- asking Claude ----------
-SYSTEM = ("You are Edit Studio's Short analyzer. You read a video's transcript and pick the moments that work as "
-          "vertical Shorts (YouTube Shorts, Reels, TikTok). You answer with one JSON object and nothing else.")
+# ---------- asking Claude: an edit decision list per Short ----------
+SYSTEM = ("You are Edit Studio's Short analyzer. You read everything said in a video project and plan vertical Shorts "
+          "(YouTube Shorts, Reels, TikTok) as edit decision lists built from the project's own material. You answer "
+          "with one JSON object and nothing else.")
 
 
-def prompt(project, sents, assets, total, want, focus=""):
-    lines = ["Project \"%s\": a %s video. Below is everything said on its timeline, one sentence a line:" % (project, fmt(total)),
-             "S<n> [start-end, length, energy 0-100 (how loud it is compared with the rest of this video), words a second] text",
-             ""]
-    for s in sents:
-        d = max(0.01, s["end"] - s["start"])
-        lines.append("S%d [%s-%s, %.1f s, energy %s, %.1f w/s] %s" % (
-            s["i"], fmt(s["start"]), fmt(s["end"]), d, "?" if s["energy"] is None else s["energy"], s["n"] / d, s["text"]))
+def _line(s):
+    d = max(0.01, s["end"] - s["start"])
+    return "[%s-%s, %.1f s, energy %s, %.1f w/s] %s" % (fmt(s["start"]), fmt(s["end"]), d,
+                                                       "?" if s["energy"] is None else s["energy"], s["n"] / d, s["text"])
+
+
+def prompt(project, sents, assets, total, want, focus="", takes=None, sounds=None):
+    """takes: the unused lines in the imported footage, [{id: "U<n>", name, ...sentence}] in recording order;
+    sounds: the music and sound effects, [{id: "M<n>", kind, len, desc}]."""
+    lines = ["Project \"%s\": a %s video." % (project, fmt(total)), "",
+             "Everything said on its timeline, one sentence a line (energy 0-100 = how loud it is compared with the rest):",
+             "S<n> [start-end on the timeline, length, energy, words a second] text"]
+    lines += ["S%d %s" % (s["i"], _line(s)) for s in sents]
+    if takes:
+        lines += ["", "Lines in the imported footage that aren't on the timeline (other takes, cut material), with times "
+                      "in that file. Usable like S lines:"]
+        name = None
+        for u in takes:
+            if u["name"] != name:
+                name = u["name"]
+                lines.append("-- %s" % name)
+            lines.append("%s %s" % (u["id"], _line(u)))
     if assets:
-        lines += ["", "Pictures this video already has (its B-roll and other imports), usable as cutaways inside a Short:",
+        lines += ["", "Pictures the project has (its B-roll, images, other footage), for cutaways:",
                   "A<n> (kind, length) description [where it is on the timeline now]"]
-        for a in assets:
-            lines.append("%s (%s, %.1f s) %s%s" % (a["id"], a["kind"], a["len"], a["desc"],
-                                                    " [at %s]" % fmt(a["at"]) if a.get("at") is not None else ""))
-    lines += ["", "Pick the %s best moments to turn into vertical Shorts." % ("%d" % want if want else "3 to 8"),
+        for x in assets:
+            lines.append("%s (%s, %.1f s) %s%s" % (x["id"], x["kind"], x["len"], x["desc"],
+                                                    " [at %s]" % fmt(x["at"]) if x.get("at") is not None else ""))
+    if sounds:
+        lines += ["", "Music and sound effects the project has:", "M<n> (kind, length) name"]
+        lines += ["%s (%s, %.1f s) %s" % (m["id"], m["kind"], m["len"], m["desc"]) for m in sounds]
+    lines += ["", "Plan the %s best vertical Shorts this material can make." % ("%d" % want if want else "3 to 8"),
+              "Each Short is an edit, not just a clip: pick the lines that matter from ANYWHERE in the project and put "
+              "them in the order that works best. For example a hook pulled from later in the video, then the setup, "
+              "then the payoff, and out. Leave out the filler between them.",
               "Rules:",
-              "- Each Short is a run of whole sentences S<from>..S<to>, %d-%d s long (25-45 s is the sweet spot)." % (MIN_LEN, MAX_LEN),
-              "- It must work with no context: the first sentence hooks in the first 2 seconds (a bold claim, a question, "
-              "a surprising fact, the payoff teased), the middle is one complete thought, and it ends on a payoff, "
-              "punchline or clear conclusion, not mid-explanation.",
-              "- Don't start on a filler or a connector (so, and, but, because) unless the sentence still stands alone.",
-              "- Prefer energy and emotion: higher energy, faster delivery, reactions, jokes, strong opinions.",
-              "- Shorts must not overlap. Skip intros, sponsor reads, 'subscribe' asks and outros.",
-              "- Cutaways (optional, at most 3 a Short): when a sentence names something one of the A<n> pictures shows, "
-              "show it over that sentence. Never over the first sentence (the hook keeps the face). B-roll already "
-              "inside the Short's span comes along by itself, so don't repeat it.",
+              "- pieces: the spoken spine in play order. Each piece is a run of whole sentences from one list: "
+              "S<a>..S<b> (on the timeline, b >= a) or U<a>..U<b> (from the same file, b >= a). A piece can be one "
+              "sentence. At most 8 pieces, no sentence twice. Pauses between sentences are cut tight automatically.",
+              "- Total length %d-%d s (25-45 s is the sweet spot)." % (MIN_LEN, MAX_LEN),
+              "- It must work with no context: the first piece hooks in the first 2 seconds (a bold claim, a question, "
+              "a surprising fact, the payoff teased), the middle is one clear thought, and it ends on a payoff, "
+              "punchline or conclusion. Every join has to make sense when heard: don't start a piece on a word that "
+              "points back at something left out (\"that\", \"it\", \"so\", \"and\") unless it still reads right.",
+              "- Prefer energy and emotion: higher energy, faster delivery, reactions, jokes, strong opinions. "
+              "Skip intros, sponsor reads, 'subscribe' asks and outros. Different Shorts should be about different things.",
+              "- role: hook, setup, point, example, payoff, punchline or outro, for each piece.",
+              "- cutaways (optional, up to 5): a picture over a sentence that names or shows something: an A<n> "
+              "picture, or the picture of another moment (S<n> or U<n>) when that moment shows a screen, gameplay or "
+              "a thing, not just someone talking. Never over the first sentence of the Short. Pictures already over "
+              "an S line on the timeline come along by themselves; don't repeat them. len 1.5-5 s.",
+              "- music (optional): one M<n> music track as a bed under the whole Short, when the project has one that "
+              "suits it. sfx (optional, up to 3): an M<n> sound effect on a sentence, for a beat that earns it.",
               "- score: 0-100, how likely it is to do well as a Short; scores 0-10 for hook, complete, payoff, energy.",
               "- title: the Short's title (under 70 characters, no hashtags). hook: an on-screen hook line for the first "
               "seconds, 3-7 words, in the video's own voice. why: one or two sentences on why it works.",
-              ]
+              "- Only this project's material: nothing from outside it."]
     if focus:
         lines.append("- Alex asked to look for: %s" % focus.strip()[:300])
     lines += ["", "Answer with exactly this JSON (best first) and nothing else:",
-              '{"shorts": [{"from": 12, "to": 19, "title": "...", "hook": "...", "why": "...", "score": 87, '
+              '{"shorts": [{"title": "...", "hook": "...", "why": "...", "score": 87, '
               '"scores": {"hook": 9, "complete": 8, "payoff": 9, "energy": 7}, '
-              '"cutaways": [{"sentence": 15, "asset": "A3", "len": 2.5, "why": "..."}]}]}']
+              '"pieces": [{"from": "S41", "to": "S41", "role": "hook"}, {"from": "S12", "to": "S15", "role": "setup"}, '
+              '{"from": "U3", "to": "U4", "role": "payoff"}], '
+              '"cutaways": [{"sentence": "S13", "asset": "A3", "len": 2.5, "why": "..."}], '
+              '"music": "M1", "sfx": [{"sentence": "S41", "asset": "M4"}]}]}']
     return "\n".join(lines)
 
 
-def parse_answer(text, sents):
-    """Claude's answer -> the same shape quick_pick returns (sentence indices checked and lengths fitted)."""
+def _sid(v):
+    """'S12' / 'U3' / 12 -> ('S', 12), or None."""
+    if isinstance(v, int):
+        return ("S", v)
+    m = re.fullmatch(r"\s*([SU])\s*(\d+)\s*", str(v or ""), re.I)
+    return (m.group(1).upper(), int(m.group(2))) if m else None
+
+
+def piece_len(pool, kind, i, j):
+    return pool[kind][j]["end"] - pool[kind][i]["start"]
+
+
+def parse_answer(text, sents, takes=None):
+    """Claude's answer -> [{pieces: [{kind, i, j, role}], cutaways, music, sfx, title, hook, why, score, scores}],
+    every reference checked: pieces of whole sentences, a U piece inside one file, the total fitted to MAX_LEN."""
+    pool = {"S": sents, "U": takes or []}
     s = str(text or "").strip()
     s = re.sub(r"^```(?:json)?\s*|\s*```$", "", s)
     a, b = s.find("{"), s.rfind("}")
     if a < 0 or b < a:
         raise ValueError("Claude didn't answer with JSON")
     doc = json.loads(s[a:b + 1])
+    num = lambda v, hi: max(0, min(hi, round(float(v), 1))) if isinstance(v, (int, float)) else None
     out = []
     for x in doc.get("shorts") or []:
         if not isinstance(x, dict):
             continue
-        try:
-            i, j = int(x.get("from")), int(x.get("to"))
-        except (TypeError, ValueError):
+        raw = x.get("pieces")
+        if not isinstance(raw, list):                         # the old shape: one stretch S<from>..S<to>
+            raw = [{"from": x.get("from"), "to": x.get("to"), "role": "whole"}]
+        pieces, used = [], set()
+        for q in raw[:8]:
+            if not isinstance(q, dict):
+                continue
+            f, t = _sid(q.get("from")), _sid(q.get("to") if q.get("to") is not None else q.get("from"))
+            if not f or not t or f[0] != t[0]:
+                continue
+            kind, i, j = f[0], f[1], t[1]
+            lst = pool[kind]
+            if not (0 <= i <= j < len(lst)):
+                continue
+            if kind == "U" and lst[i]["src"] != lst[j]["src"]:
+                continue
+            if any((kind, k) in used for k in range(i, j + 1)):
+                continue
+            used.update((kind, k) for k in range(i, j + 1))
+            pieces.append({"kind": kind, "i": i, "j": j, "role": str(q.get("role") or "")[:20]})
+        total = sum(piece_len(pool, p["kind"], p["i"], p["j"]) for p in pieces)
+        while pieces and total > MAX_LEN + 5:                 # too long: trim the last piece, then drop it
+            p = pieces[-1]
+            if p["j"] > p["i"]:
+                p["j"] -= 1
+            else:
+                pieces.pop()
+            total = sum(piece_len(pool, q["kind"], q["i"], q["j"]) for q in pieces)
+        if not pieces or total < 8:
             continue
-        if not (0 <= i < len(sents)) or not (0 <= j < len(sents)) or j < i:
-            continue
-        j = fit_length(sents, i, j)
-        if j is None:
-            continue
-        if any(not (j < o["from"] or i > o["to"]) for o in out):
-            continue
-        sc = x.get("scores") if isinstance(x.get("scores"), dict) else {}
-        num = lambda v, hi: max(0, min(hi, round(float(v), 1))) if isinstance(v, (int, float)) else None
+        inside = {(p["kind"], k) for p in pieces for k in range(p["i"], p["j"] + 1)}
+        first = (pieces[0]["kind"], pieces[0]["i"])
         cuts = []
         for c in x.get("cutaways") or []:
-            if isinstance(c, dict) and isinstance(c.get("asset"), str):
-                try:
-                    k = int(c.get("sentence"))
-                except (TypeError, ValueError):
-                    continue
-                if i < k <= j:
-                    cuts.append({"sentence": k, "asset": c["asset"].strip(), "len": c.get("len"),
-                                 "why": str(c.get("why") or "")[:200]})
-        out.append({"from": i, "to": j, "title": str(x.get("title") or sents[i]["text"])[:90].strip(),
+            k = _sid(c.get("sentence")) if isinstance(c, dict) else None
+            if k and k in inside and k != first and isinstance(c.get("asset"), str):
+                cuts.append({"sentence": k, "asset": c["asset"].strip(), "len": c.get("len"), "why": str(c.get("why") or "")[:200]})
+        sfx = []
+        for c in x.get("sfx") or []:
+            k = _sid(c.get("sentence")) if isinstance(c, dict) else None
+            if k and k in inside and isinstance(c.get("asset"), str):
+                sfx.append({"sentence": k, "asset": c["asset"].strip()})
+        sc = x.get("scores") if isinstance(x.get("scores"), dict) else {}
+        p0 = pool[first[0]][first[1]]
+        out.append({"pieces": pieces, "cutaways": cuts[:5], "sfx": sfx[:3],
+                    "music": x["music"].strip() if isinstance(x.get("music"), str) else None,
+                    "title": str(x.get("title") or p0["text"])[:90].strip(),
                     "hook": str(x.get("hook") or "")[:60].strip(), "why": str(x.get("why") or "")[:400].strip(),
                     "score": num(x.get("score"), 100) or 50,
-                    "scores": {k: num(sc.get(k), 10) for k in ("hook", "complete", "payoff", "energy")},
-                    "cutaways": cuts[:3]})
+                    "scores": {k: num(sc.get(k), 10) for k in ("hook", "complete", "payoff", "energy")}})
     if not out:
         raise ValueError("Claude's answer had no usable Shorts")
     return out
 
 
-def finish(picks, sents, words, total, assets):
-    """Picks (sentence indices) -> the Shorts kept in shorts.json: times on the timeline, the words, cutaways placed."""
-    by_id = {a["id"]: a for a in assets}
+def from_quick(picks):
+    """quick_pick's stretches in the edit-list shape: one piece each."""
+    return [dict(x, pieces=[{"kind": "S", "i": x["from"], "j": x["to"], "role": "whole"}], sfx=[], music=None,
+                 cutaways=[dict(c, sentence=("S", c["sentence"])) for c in x.get("cutaways") or []]) for x in picks]
+
+
+def segments(lst, i, j, total=None):
+    """The stretches to cut for sentences i..j of one list: a little air either side (never into the word before or
+    after, so never mid-word), and a pause of more than 0.45 s between two sentences cut out."""
+    segs = []
+    for k in range(i, j + 1):
+        s = lst[k]
+        a = s["start"] - 0.08 if s["pad0"] is None else max(s["start"] - 0.08, s["pad0"] + 0.02)
+        e = s["end"] + 0.15 if s["pad1"] is None else min(s["end"] + 0.15, s["pad1"] - 0.02)
+        a, e = max(0.0, min(a, s["start"])), max(e, s["end"])
+        if total is not None:
+            e = min(e, total)
+        if segs and a - segs[-1][1] < 0.3:                    # a short pause: keep it, no cut
+            segs[-1][1] = round(e, 3)
+        else:
+            segs.append([round(a, 3), round(e, 3)])
+    return segs
+
+
+ROLE_NAMES = {"hook": "Hook", "setup": "Setup", "point": "Point", "example": "Example", "payoff": "Payoff",
+              "punchline": "Punchline", "outro": "Outro", "whole": "Whole stretch"}
+
+
+def finish(picks, sents, words, total, assets, takes=None, sounds=None, moments=None):
+    """Edit lists -> the Shorts kept in shorts.json: each piece with its stretches ("segs": timeline seconds for S
+    pieces, seconds in the file for U pieces), and the cutaways, music and sound effects placed on the Short's own
+    clock ("t"). moments: {"S12": {src, in, desc}} for cutaways showing another moment's picture."""
+    pool = {"S": sents, "U": takes or []}
+    by_id = {x["id"]: x for x in assets}
+    snd = {m["id"]: m for m in sounds or []}
     out = []
     for n, x in enumerate(sorted(picks, key=lambda q: -float(q["score"] or 0))):
-        start, end = span_times(sents, words, x["from"], x["to"], total)
+        pieces, where, clock = [], {}, 0.0
+        for p in x["pieces"]:
+            lst = pool[p["kind"]]
+            segs = segments(lst, p["i"], p["j"], total if p["kind"] == "S" else None)
+            for k in range(p["i"], p["j"] + 1):               # where each sentence starts in the Short
+                s, c = lst[k], clock
+                for a, e in segs:
+                    if a <= s["start"] < e + 0.01:
+                        where[(p["kind"], k)] = round(c + s["start"] - a, 3)
+                        break
+                    c += e - a
+            ln = sum(e - a for a, e in segs)
+            first = lst[p["i"]]
+            piece = {"kind": "timeline" if p["kind"] == "S" else "source", "from": "%s%d" % (p["kind"], p["i"]),
+                     "to": "%s%d" % (p["kind"], p["j"]), "role": p["role"], "segs": segs, "at": round(clock, 3),
+                     "len": round(ln, 3), "text": " ".join(s["text"] for s in lst[p["i"]:p["j"] + 1])}
+            if p["kind"] == "U":
+                piece.update(src=first["src"], name=first["name"])
+                piece["label"] = "%s from %s %s" % (ROLE_NAMES.get(p["role"], "Line"), first["name"], mmss(first["start"]))
+            else:
+                piece["label"] = "%s from %s" % (ROLE_NAMES.get(p["role"], "Line"), mmss(first["start"]))
+            pieces.append(piece)
+            clock += ln
         cuts = []
         for c in x.get("cutaways") or []:
-            a = by_id.get(c["asset"])
-            if not a:
+            a = by_id.get(c["asset"]) or (moments or {}).get(c["asset"].upper())
+            t = where.get(tuple(c["sentence"]))
+            if not a or t is None:
                 continue
-            at = round(sents[c["sentence"]]["start"] + 0.2, 3)
+            t = round(t + 0.2, 3)
             ln = float(c["len"]) if isinstance(c.get("len"), (int, float)) else 3.0
-            ln = round(max(1.5, min(ln, 5.0, a["len"], end - 0.4 - at)), 3)
-            if ln < 1.2 or at < start + 1.5 or any(not (at + ln <= q["at"] or at >= q["at"] + q["len"]) for q in cuts):
+            ln = round(max(1.5, min(ln, 5.0, a.get("len") or 5.0, clock - 0.4 - t)), 3)
+            if ln < 1.2 or t < 1.5 or any(not (t + ln <= q["t"] or t >= q["t"] + q["len"]) for q in cuts):
                 continue
-            cuts.append({"at": at, "len": ln, "src": a["src"], "in": round(a["in"], 3), "name": a["desc"][:120],
-                         "why": c.get("why") or "", "from": a.get("ref") or a["src"]})
-        out.append({"id": "k%d" % (n + 1), "start": start, "end": end, "len": round(end - start, 2),
-                    "from": x["from"], "to": x["to"], "title": x["title"], "hook": x["hook"], "why": x["why"],
-                    "score": round(float(x["score"] or 0)), "scores": x["scores"],
-                    "text": " ".join(s["text"] for s in sents[x["from"]:x["to"] + 1]), "cutaways": cuts, "made": []})
+            cuts.append({"t": t, "len": ln, "src": a["src"], "in": round(a.get("in") or 0, 3), "name": a["desc"][:120],
+                         "why": c.get("why") or "", "from": a.get("ref") or c["asset"]})
+        music = snd.get(x.get("music") or "")
+        if music and music["kind"] != "music":
+            music = None
+        sfx = []
+        for c in x.get("sfx") or []:
+            m, t = snd.get(c["asset"]), where.get(tuple(c["sentence"]))
+            if m and t is not None:
+                sfx.append({"t": t, "src": m["src"], "in": round(m.get("in") or 0, 3),
+                            "len": round(min(m["len"], 4.0), 3), "name": m["desc"][:80]})
+        p0 = pieces[0]
+        tl = [q for q in pieces if q["kind"] == "timeline"]
+        out.append({"id": "k%d" % (n + 1), "pieces": pieces, "len": round(clock, 2),
+                    "start": tl[0]["segs"][0][0] if tl else None, "end": tl[0]["segs"][-1][1] if tl else None,
+                    "sig": "|".join("%s-%s" % (q["from"], q["to"]) + (q.get("src") or "") for q in pieces),
+                    "title": x["title"], "hook": x["hook"], "why": x["why"],
+                    "score": round(float(x["score"] or 0)), "scores": x["scores"], "text": " … ".join(q["text"] for q in pieces),
+                    "cutaways": cuts, "music": {"src": music["src"], "in": round(music.get("in") or 0, 3), "len": music["len"],
+                                                "name": music["desc"][:80]} if music else None,
+                    "sfx": sfx, "made": [], "first": p0["label"]})
     return out
 
 
