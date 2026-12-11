@@ -264,6 +264,7 @@ def prompt(project, sents, assets, total, want, focus="", takes=None, sounds=Non
               "- score: 0-100, how likely it is to do well as a Short; scores 0-10 for hook, complete, payoff, energy.",
               "- title: the Short's title (under 70 characters, no hashtags). hook: an on-screen hook line for the first "
               "seconds, 3-7 words, in the video's own voice. why: one or two sentences on why it works.",
+              DESCRIBE_RULE,
               "- Only this project's material: nothing from outside it."]
     if focus:
         lines.append("- Alex asked to look for: %s" % focus.strip()[:300])
@@ -273,8 +274,53 @@ def prompt(project, sents, assets, total, want, focus="", takes=None, sounds=Non
               '"pieces": [{"from": "S41", "to": "S41", "role": "hook"}, {"from": "S12", "to": "S15", "role": "setup"}, '
               '{"from": "U3", "to": "U4", "role": "payoff"}], '
               '"cutaways": [{"sentence": "S13", "asset": "A3", "len": 2.5, "why": "..."}], '
-              '"music": "M1", "sfx": [{"sentence": "S41", "asset": "M4"}]}]}']
+              '"music": "M1", "sfx": [{"sentence": "S41", "asset": "M4"}], '
+              '"description": "...", "hashtags": ["#shorts", "#..."]}]}']
     return "\n".join(lines)
+
+
+# ---------- the words for the upload: a description and hashtags ----------
+DESCRIBE_RULE = ("- description: the Short's YouTube description, one or two short sentences in the video's own voice that "
+                 "make someone want to watch (what happens, or the question it answers; no spoilers of the payoff, no "
+                 "links, no hashtags, no 'subscribe'). hashtags: 3 to 5 that fit what it's about, #shorts first.")
+
+
+def clean_description(x):
+    """Claude's description and hashtags, tidied: {description, hashtags: ["#shorts", …]}."""
+    d = " ".join(str(x.get("description") or "").split())[:500]
+    raw = x.get("hashtags")
+    raw = raw.split() if isinstance(raw, str) else raw if isinstance(raw, list) else []
+    tags = []
+    for t in raw:
+        t = "#" + re.sub(r"[^\w]", "", str(t), flags=re.UNICODE)
+        if len(t) > 2 and t.lower() not in [q.lower() for q in tags]:
+            tags.append(t)
+    return {"description": d, "hashtags": tags[:6]}
+
+
+def describe_prompt(project, sh):
+    """For a Short found before descriptions (or by a quick guess): its title, hook and words, for a description."""
+    return "\n".join([
+        "Project \"%s\": a vertical Short made from it, %.0f s long." % (project, float(sh.get("len") or 0)),
+        "Its title: %s" % (sh.get("title") or ""), "Its hook line: %s" % (sh.get("hook") or ""),
+        "What's said in it, in order:", " ".join(str(sh.get("text") or "").split())[:4000], "",
+        "Write the words for its upload.", DESCRIBE_RULE,
+        "- title: keep the title above if it's good (under 70 characters, no hashtags), or write a better one.",
+        "", "Answer with exactly this JSON and nothing else:",
+        '{"title": "...", "description": "...", "hashtags": ["#shorts", "#..."]}'])
+
+
+def parse_description(text):
+    s = re.sub(r"^```(?:json)?\s*|\s*```$", "", str(text or "").strip())
+    a, b = s.find("{"), s.rfind("}")
+    if a < 0 or b < a:
+        raise ValueError("Claude didn't answer with JSON")
+    doc = json.loads(s[a:b + 1])
+    out = clean_description(doc)
+    if not out["description"]:
+        raise ValueError("Claude's answer had no description")
+    out["title"] = " ".join(str(doc.get("title") or "").split())[:90]
+    return out
 
 
 def _sid(v):
@@ -353,7 +399,8 @@ def parse_answer(text, sents, takes=None):
                     "title": str(x.get("title") or p0["text"])[:90].strip(),
                     "hook": str(x.get("hook") or "")[:60].strip(), "why": str(x.get("why") or "")[:400].strip(),
                     "score": num(x.get("score"), 100) or 50,
-                    "scores": {k: num(sc.get(k), 10) for k in ("hook", "complete", "payoff", "energy")}})
+                    "scores": {k: num(sc.get(k), 10) for k in ("hook", "complete", "payoff", "energy")},
+                    **clean_description(x)})
     if not out:
         raise ValueError("Claude's answer had no usable Shorts")
     return out
@@ -447,6 +494,7 @@ def finish(picks, sents, words, total, assets, takes=None, sounds=None, moments=
                     "start": tl[0]["segs"][0][0] if tl else None, "end": tl[0]["segs"][-1][1] if tl else None,
                     "sig": "|".join("%s-%s" % (q["from"], q["to"]) + (q.get("src") or "") for q in pieces),
                     "title": x["title"], "hook": x["hook"], "why": x["why"],
+                    "description": x.get("description") or "", "hashtags": x.get("hashtags") or [],
                     "score": round(float(x["score"] or 0)), "scores": x["scores"], "text": " … ".join(q["text"] for q in pieces),
                     "cutaways": cuts, "music": {"src": music["src"], "in": round(music.get("in") or 0, 3), "len": music["len"],
                                                 "name": music["desc"][:80]} if music else None,

@@ -280,6 +280,9 @@ and renders it with `export` `{width, height, fill, broll_fit: "blur"}` to `rend
 with its sidecar (the Short's timeline is under `edit` in it). Rebuild one by passing that `edit` to `export_edit`.
 When Alex asks for a Short himself ("make a Short of the bit about X"), find the moment in `shorts.json` and start
 the same job, or build it the same way through the youtube-edit skill for animated captions and graphics.
+Each Short also has `description` (one or two sentences for YouTube) and `hashtags` (`["#shorts", …]`), which the card
+copies; one without them gets them from **Write a description** (`POST /api/short-describe` `{id}`, a "describe" job,
+`shorts.describe_prompt`; a quick guess's Short gets a real `title` too).
 **Thumbnail** (`POST /api/short-thumbs` `{id, text?}`, a "thumb" job; `{id, text, retext: true}` just rewrites the
 words) builds the Short's timeline (`short_timeline`, no captions), scores a frame every ~0.4 s in its 9:16 crop
 (`thumbnails.py`: face size, eyes, smile, sharpness, colour, exposure, plus loudness and the piece's role), keeps the

@@ -606,7 +606,7 @@ def public_job(j):
     out["item"] = j["args"].get("item")
     if j["kind"] == "style":
         out["args_style"], out["args_ref"] = j["args"].get("style"), j["args"].get("ref")
-    if j["kind"] in ("short", "shorts", "thumb"):
+    if j["kind"] in ("short", "shorts", "thumb", "describe"):
         out["args_short"], out["args_file"] = j["args"].get("short"), j["args"].get("file")
     if j["kind"] == "lesson":
         out["args_lesson"], out["args_video"], out["args_url"] = j["args"].get("lesson"), j["args"].get("video"), j["args"].get("url")
@@ -1188,7 +1188,7 @@ def stop_job(jid):
     """Stop a study: a queued one never starts; a running one has its processes ended (with their windows), again each
     second until the worker notices, since a step can start a new one in between."""
     job = _jobs.get(jid)
-    if job and job["kind"] == "shorts" and job["status"] == "running":     # Finding Shorts: end its Claude Code
+    if job and job["kind"] in ("shorts", "describe") and job["status"] == "running":   # Finding Shorts: end its Claude Code
         job["stop"] = True
         proc = job["args"].get("_proc")
         if proc:
@@ -2540,7 +2540,10 @@ def presenter_overlay(p, L, items, vlast, chains, add_input, W, H, fps):
     k = add_input(["-ss", "%.3f" % t0, "-t", "%.3f" % (dur + 0.1), "-i", str(p / it["file"])])
     # colorkey (RGB distance), not chromakey: chromakey let white and black go part see-through (the eyes, the pupils).
     # despill after it takes the key colour off the half-keyed edge pixels (they showed as a green outline, r279)
-    chains.append("[%d:v]setpts=PTS-STARTPTS,fps=%g,scale=%d:%d:flags=lanczos,format=rgba,"
+    # tpad holds its last frame a moment: a render that ends at the clip's end gives a frame too few after the seek,
+    # and the presenter blinked out on the cut's last frame (r301); the enable window still ends it
+    chains.append("[%d:v]setpts=PTS-STARTPTS,fps=%g,tpad=stop_mode=clone:stop_duration=0.25,"
+                  "scale=%d:%d:flags=lanczos,format=rgba,"
                   "colorkey=color=0x%02X%02X%02X:similarity=%.4f:blend=%.4f,format=gbrap,"
                   "despill=type=%s:mix=0.5:expand=0,setpts=PTS-STARTPTS+%.3f/TB[pr%d]" % (
                       k, fps, w, h, int(col[0]), int(col[1]), int(col[2]),
@@ -2687,7 +2690,7 @@ def short_assets(edit, lib):
     return out
 
 
-def claude_answer(prompt, folder, job, settings):
+def claude_answer(prompt, folder, job, settings, doing="picking the moments"):
     """One question to Claude Code with no tools (the transcript is all in the prompt): its answer and cost. The
     model and effort chosen for Ask Claude."""
     cmd = [claude_exe(), "-p", "--model", settings.get("model") or CLAUDE_DEFAULTS["model"]]
@@ -2705,7 +2708,7 @@ def claude_answer(prompt, folder, job, settings):
         t.join(1)
         el = time.time() - t0
         job["progress"] = 0.3 + 0.62 * (1 - math.exp(-el / 90))
-        job["message"] = "Claude is picking the moments (%s, %d s)" % (claude_choice_text(settings), el)
+        job["message"] = "Claude is %s (%s, %d s)" % (doing, claude_choice_text(settings), el)
         if el > 1500 and t.is_alive():
             proc.kill()
             raise RuntimeError("Claude took over 25 minutes")
@@ -2893,6 +2896,54 @@ def shorts_find(p: Path, job):
         "\n".join("%d %s (%s): %s" % (x["score"], x["title"], shorts.fmt(x["len"]), "; ".join(q_["label"] for q_ in x["pieces"]))
                   for x in found))
     return {"count": len(found), "by": by}
+
+
+def start_short_describe(p: Path, q):
+    """A description and hashtags for one Short that has none (found before they were asked for, or by a quick
+    guess; that one gets a real title too): one question to Claude, on a thread of its own like Find Shorts."""
+    sh = find_short(p, q.get("id"))
+    with _lock:
+        cur = next((j for j in _jobs.values() if j["kind"] == "describe" and j["project"] == p.name
+                    and j["args"].get("short") == sh["id"] and j["status"] in ("queued", "running")), None)
+        if cur:
+            return cur
+        job = {"id": uuid.uuid4().hex[:10], "kind": "describe", "project": p.name,
+               "label": "Description: " + (sh.get("title") or sh["id"])[:50], "status": "running", "progress": 0.0,
+               "message": "", "started": time.time(), "finished": None, "result": None, "args": {"short": sh["id"]}}
+        _jobs[job["id"]] = job
+    activity("job", "start", "Started: " + job["label"])
+
+    def go():
+        try:
+            st = claude_status()
+            if not st.get("ready"):
+                raise ValueError("Claude Code isn't %s" % ("installed" if st.get("why") == "missing" else "signed in"))
+            quick = (read_json(p / SHORTS_FILE) or {}).get("by") != "claude"
+            text, _ = claude_answer(shorts.describe_prompt(p.name, sh), str(p), job, claude_settings(), "writing the description")
+            d = shorts.parse_description(text)
+            with _lock:
+                doc = read_json(p / SHORTS_FILE) or {}
+                for x in (doc.get("shorts") or []) + (doc.get("earlier") or []):
+                    if x.get("id") == sh["id"] and x.get("sig") == sh.get("sig") and x.get("start") == sh.get("start"):
+                        x.update(description=d["description"], hashtags=d["hashtags"])
+                        if quick and d["title"]:                 # a quick guess's "title" is just its first line
+                            x["title"] = d["title"]
+                write_json(p / SHORTS_FILE, doc)
+            job["result"] = {"short": sh["id"]}
+            job["status"], job["progress"] = "done", 1.0
+            activity("job", "done", "Finished: %s (%.0f s)" % (job["label"], time.time() - job["started"]), "info",
+                     d["description"] + " " + " ".join(d["hashtags"]))
+        except Exception as e:
+            if job.get("stop"):
+                job["status"], job["message"] = "stopped", "stopped"
+                activity("job", "stop", "Stopped: " + job["label"], "warn")
+            else:
+                job["status"], job["message"] = "error", str(e)[-600:]
+                log_error("job", "%s (%s) failed: %s" % (job["label"], p.name, str(e)[-300:]), traceback.format_exc())
+        finally:
+            job["finished"] = time.time()
+    threading.Thread(target=go, daemon=True).start()
+    return job
 
 
 def start_shorts_find(p: Path, q):
@@ -3950,6 +4001,8 @@ class Handler(BaseHTTPRequestHandler):
                                                          short=sh["id"], size=str(q.get("size") or "1080"),
                                                          captions=q.get("captions", True) is not False,
                                                          hook=q.get("hook", True) is not False)))
+            if path == "/api/short-describe":
+                return self.send_json(public_job(start_short_describe(PROJECT, self.read_body_json())))
             if path == "/api/short-thumbs":
                 q = self.read_body_json()
                 if q.get("retext"):                          # new words on the frames already picked: right away

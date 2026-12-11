@@ -4,9 +4,10 @@
    edit list as a little timeline of its own: lines from anywhere in the timeline or the unused takes, punch-ins,
    cutaways, music and sound effects from the project, captions, cropped to 9:16) renders into renders/, so it is also
    under Versions. Thumbnail (POST /api/short-thumbs, short_thumbs + thumbnails.py) picks its best frames and sets
-   the hook on them, into renders/thumbnails/. Everything here is prefixed sa / SA (the app's scripts share one scope). */
+   the hook on them, into renders/thumbnails/. Each card copies its title and its description with hashtags for the
+   upload (Write a description: POST /api/short-describe, for one found without them). Everything here is prefixed sa / SA (the app's scripts share one scope). */
 const SA = { doc: null, loaded: false, sig: "", seen: null, preview: null, timer: 0, error: "", thumbSel: {}, thumbPlain: {}, thumbText: {} };
-const SA_KINDS = ["shorts", "short", "thumb"];
+const SA_KINDS = ["shorts", "short", "thumb", "describe"];
 const SA_OPTS = "es-shorts-options";
 const SA_SCORES = [["hook", "Hook"], ["complete", "Complete"], ["payoff", "Payoff"], ["energy", "Energy"]];
 
@@ -78,6 +79,11 @@ function shortsPoll(jobs) {
       setSaveState("Thumbnails ready: pick one on its Short", "ok");
     } else if (j.kind === "thumb" && j.status === "error") {
       banner(["Making the thumbnails didn't work: " + j.message]);
+    } else if (j.kind === "describe" && j.status === "done") {
+      loadShorts();
+      setSaveState("Description written", "ok");
+    } else if (j.kind === "describe" && j.status === "error") {
+      banner(["Writing the description didn't work: " + j.message]);
     }
   }
   const sig = mine.map((j) => j.id + j.status + Math.round((j.progress || 0) * 50) + (j.message || "")).join("|");
@@ -191,6 +197,63 @@ async function saThumbs(x) {
     renderShorts();
     renderJobs();
   } catch (e) { setSaveState("Couldn't start: " + e.message, "err"); }
+}
+
+function saCopy(text, what) {
+  const ok = () => setSaveState(what + " copied: paste it into YouTube", "ok");
+  const old = () => {                                       // the clipboard API refused (window not focused): the old way
+    const ta = el("textarea");
+    ta.value = text;
+    ta.style.cssText = "position:fixed;left:-9999px;top:0";
+    document.body.appendChild(ta);
+    ta.select();
+    let done = false;
+    try { done = document.execCommand("copy"); } catch { /* not allowed either */ }
+    ta.remove();
+    if (done) ok(); else setSaveState("Couldn't copy: select it and press Ctrl+C", "err");
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(ok, old); else old();
+}
+const saDescText = (x) => [x.description || "", (x.hashtags || []).join(" ")].filter(Boolean).join("\n\n");
+
+async function saDescribe(x) {
+  try {
+    const j = await saPost("/api/short-describe", { id: x.id });
+    S.jobs = (S.jobs || []).filter((q) => q.id !== j.id).concat([j]);
+    renderShorts();
+    renderJobs();
+  } catch (e) { setSaveState("Couldn't start: " + e.message, "err"); }
+}
+
+// the words for the upload: the title and the description with its hashtags, each a click to copy
+function saUpload(x, job) {
+  const box = el("div", "sa-yt");
+  const head = el("div", "sa-yt-head");
+  head.appendChild(el("span", "sa-lbl", "For the upload"));
+  head.appendChild(el("div", "spacer"));
+  const ct = el("button", "mini", "Copy title");
+  ct.title = x.title || "";
+  ct.onclick = () => saCopy(x.title || "", "Title");
+  head.appendChild(ct);
+  if (x.description) {
+    const cd = el("button", "mini", "Copy description");
+    cd.title = "The description and its hashtags";
+    cd.onclick = () => saCopy(saDescText(x), "Description");
+    head.appendChild(cd);
+  }
+  box.appendChild(head);
+  if (job) {
+    box.appendChild(saBar(job));
+  } else if (x.description) {
+    box.appendChild(el("div", "sa-desc", x.description));
+    if ((x.hashtags || []).length) box.appendChild(el("div", "sa-tags", x.hashtags.join(" ")));
+  } else {
+    const w = el("button", "linklike", "Write a description and hashtags");
+    w.title = "Claude writes them from what's said in this Short (found before descriptions, or by a quick guess)";
+    w.onclick = () => saDescribe(x);
+    box.appendChild(w);
+  }
+  return box;
 }
 
 async function saRetext(x, text) {
@@ -413,6 +476,10 @@ function saCard(x, jobs, earlier) {
     det.appendChild(el("summary", null, "What's said"));
     det.appendChild(el("div", null, x.text));
     card.appendChild(det);
+  }
+  if (!earlier || x.description) {
+    const describing = !earlier && jobs.find((j) => j.kind === "describe" && j.args_short === x.id && saActive(j));
+    card.appendChild(saUpload(x, describing));
   }
   if (pcs.length > 1 || pcs.some((q) => q.kind === "source")) {   // how it's put together
     const ol = el("ol", "sa-pieces");
