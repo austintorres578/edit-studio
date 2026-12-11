@@ -606,8 +606,10 @@ def public_job(j):
     out["item"] = j["args"].get("item")
     if j["kind"] == "style":
         out["args_style"], out["args_ref"] = j["args"].get("style"), j["args"].get("ref")
-    if j["kind"] in ("short", "shorts", "thumb", "describe"):
+    if j["kind"] in ("short", "shorts", "thumb", "describe", "thumbrev"):
         out["args_short"], out["args_file"] = j["args"].get("short"), j["args"].get("file")
+        if j["kind"] == "thumbrev":
+            out["args_n"], out["args_ask"] = j["args"].get("n"), j["args"].get("ask")
     if j["kind"] == "lesson":
         out["args_lesson"], out["args_video"], out["args_url"] = j["args"].get("lesson"), j["args"].get("video"), j["args"].get("url")
     return out
@@ -1188,7 +1190,7 @@ def stop_job(jid):
     """Stop a study: a queued one never starts; a running one has its processes ended (with their windows), again each
     second until the worker notices, since a step can start a new one in between."""
     job = _jobs.get(jid)
-    if job and job["kind"] in ("shorts", "describe") and job["status"] == "running":   # Finding Shorts: end its Claude Code
+    if job and job["kind"] in ("shorts", "describe", "thumbrev") and job["status"] == "running":   # Finding Shorts: end its Claude Code
         job["stop"] = True
         proc = job["args"].get("_proc")
         if proc:
@@ -2690,13 +2692,15 @@ def short_assets(edit, lib):
     return out
 
 
-def claude_answer(prompt, folder, job, settings, doing="picking the moments"):
-    """One question to Claude Code with no tools (the transcript is all in the prompt): its answer and cost. The
-    model and effort chosen for Ask Claude."""
+def claude_answer(prompt, folder, job, settings, doing="picking the moments", tools=""):
+    """One question to Claude Code with no tools (the transcript is all in the prompt; tools "Read" lets it look at
+    pictures in the project): its answer and cost. The model and effort chosen for Ask Claude."""
     cmd = [claude_exe(), "-p", "--model", settings.get("model") or CLAUDE_DEFAULTS["model"]]
     if settings.get("effort"):
         cmd += ["--effort", settings["effort"]]
-    cmd += ["--output-format", "json", "--tools", "", "--no-session-persistence", "--append-system-prompt", shorts.SYSTEM]
+    cmd += ["--output-format", "json", "--tools", tools, "--no-session-persistence", "--append-system-prompt", shorts.SYSTEM]
+    if tools:
+        cmd += ["--allowedTools", tools]
     proc = subprocess.Popen(cmd, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
     job["args"]["_proc"] = proc
@@ -3076,7 +3080,21 @@ def short_timeline(p: Path, sh, W, H, edit, lib, captions=True, hook=True, job=N
             else:
                 runs.append([pc, a, e])
     sub_main, sub_broll, cursor, prev_src, zoomed, used = [], [], 0.0, None, False, []
+    cursor0, trims = 0.0, []                             # the edit list's own clock, and what snapping took off it
     for pc, a, e in runs:
+        if pc.get("kind") != "source":
+            # a piece that starts or ends a hair past a cut would carry a scrap of the clip beyond it (a breath, the
+            # start of the next word: a stutter in the sound, or a black flash with nothing on it): use the cut
+            a0, e0 = a, e
+            for L in lay:
+                if a < L["start"] < e and L["start"] - a < 0.25:
+                    a = L["start"]
+                if a < L["end"] < e and e - L["end"] < 0.25:
+                    e = L["end"]
+            trims += [(cursor0, a - a0), (cursor0 + e0 - a0, e0 - e)]
+            cursor0 += e0 - a0
+        else:
+            cursor0 += e - a
         if pc.get("kind") == "source":
             it = items.get(pc.get("src"))
             if not it or it.get("status") != "ready":
@@ -3119,11 +3137,12 @@ def short_timeline(p: Path, sh, W, H, edit, lib, captions=True, hook=True, job=N
     sub = {"version": 1, "main": sub_main, "broll": sub_broll, "music": [], "text": [], "markers": []}
     by_id = {b.get("id"): b for b in edit.get("broll") or [] if isinstance(b, dict)}
     legacy0 = float(sh.get("start") or 0)
+    shift = lambda t: t - sum(d for at_, d in trims if at_ <= t + 1e-3 and d > 0)   # edit-list time -> the Short's
     for cu in sh.get("cutaways") or []:                  # other pictures of the project, over the words that name them
         it = items.get(cu.get("src"))
         if not it or it.get("status") != "ready" or it.get("kind") not in ("video", "image"):
             continue
-        at = round(float(cu["t"]) if "t" in cu else float(cu["at"]) - legacy0, 3)
+        at = round(shift(float(cu["t"]) if "t" in cu else float(cu["at"]) - legacy0), 3)
         ln = round(min(float(cu["len"]), sub_total - 0.3 - at), 3)
         if at < 1.0 or ln < 1.0 or any(not (at + ln <= b["at"] or at >= b["at"] + b["out"] - b["in"]) for b in sub["broll"]):
             continue
@@ -3137,8 +3156,15 @@ def short_timeline(p: Path, sh, W, H, edit, lib, captions=True, hook=True, job=N
             src_info = {k: v for k, v in f.items() if k != "alts"}
         sub["broll"].append({"id": "b" + uuid.uuid4().hex[:6], "src": cu["src"], "at": at, "in": round(inn, 3),
                              "out": round(inn + ln, 3), "source": src_info})
+    bs = sorted(sub["broll"], key=lambda b: b["at"])     # a frame or two between two B-rolls plays black: close it
+    for b0, b1 in zip(bs, bs[1:]):
+        gap = round(b1["at"] - (b0["at"] + b0["out"] - b0["in"]), 3)
+        if 0 < gap < 0.1 and b1["in"] >= gap:
+            b1["at"], b1["in"] = round(b1["at"] - gap, 3), round(b1["in"] - gap, 3)
+        elif 0 < gap < 0.1:
+            b1["at"], b1["out"] = round(b1["at"] - gap, 3), round(b1["out"] + gap, 3)
     m = sh.get("music") if isinstance(sh.get("music"), dict) else None
-    one_span = len(used) == 1 and used[0][0] != "source"
+    one_span =len(used) == 1 and used[0][0] != "source"
     if not m and not one_span:                           # no bed chosen: the timeline's own music, if it has one
         beds = [x for x in edit.get("music") or [] if isinstance(x, dict) and not x.get("sfx") and ready(x)]
         if beds:
@@ -3156,10 +3182,11 @@ def short_timeline(p: Path, sh, W, H, edit, lib, captions=True, hook=True, job=N
         sub["music"] = shorts.slice_track(edit.get("music"), a, e, ready)
     for fx in sh.get("sfx") or []:
         it = items.get(fx.get("src"))
-        if it and it.get("status") == "ready" and it.get("has_audio") and float(fx["t"]) < sub_total - 0.2:
-            ln = min(float(fx.get("len") or 1), float(it.get("duration") or 0) - float(fx.get("in") or 0), sub_total - float(fx["t"]))
+        ft = shift(float(fx["t"]))
+        if it and it.get("status") == "ready" and it.get("has_audio") and ft < sub_total - 0.2:
+            ln = min(float(fx.get("len") or 1), float(it.get("duration") or 0) - float(fx.get("in") or 0), sub_total - ft)
             if ln > 0.1:
-                sub["music"].append({"id": "m" + uuid.uuid4().hex[:6], "src": fx["src"], "at": round(float(fx["t"]), 3),
+                sub["music"].append({"id": "m" + uuid.uuid4().hex[:6], "src": fx["src"], "at": round(ft, 3),
                                      "in": round(float(fx.get("in") or 0), 3), "out": round(float(fx.get("in") or 0) + ln, 3),
                                      "gain": -6, "fade": 0.01, "sfx": True})
     if captions:
@@ -3301,10 +3328,179 @@ def short_retext(p: Path, q):
         if not x.get("frame") or not frame.is_file():
             raise ValueError("its frames are gone: click Make thumbnails again")
         thumbnails.compose(frame, text, p / x["file"] if text else None, p / x["clean"])
+        x["recipe"] = thumbnails.recipe(x.get("recipe"), text=text, t=x.get("t"))
     th.update(text=text, made=now_iso())
     save_thumbs(p, sh, th)
     activity("server", "shorts", "New words on the thumbnails of %s: %s" % (sh.get("title") or sh["id"], text or "(none)"))
     return th
+
+
+def thumb_frame(p: Path, pic, lib, t, png: Path):
+    """One moment of a Short's picture (thumb_sub), full size, as a PNG: what the Short shows at second t."""
+    W, H = THUMB_SIZE
+    tmp = png.with_suffix(".mp4")
+    export_edit(p, short_frame_edit(pic, lib["items"], t), lib, tmp, None, _mode="video", _frame=(W, H, 30), _frames=1)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(tmp), "-frames:v", "1", str(png)],
+                   capture_output=True, creationflags=NO_WINDOW, timeout=120)
+    tmp.unlink(missing_ok=True)
+    return png.is_file()
+
+
+def moments_sheet(imgs, moments, out: Path):
+    """The moments a revision can switch to, numbered with their second in the Short, 8 across, for Claude to look at."""
+    try:
+        import cv2
+        import numpy as np
+        tw, th, cols = 135, 240, 8
+        rows = (len(imgs) + cols - 1) // cols
+        sheet = np.full((rows * (th + 26), cols * tw, 3), 24, np.uint8)
+        for i, (img, m) in enumerate(zip(imgs, moments)):
+            r, k = divmod(i, cols)
+            y = r * (th + 26)
+            sheet[y:y + th, k * tw:(k + 1) * tw] = cv2.resize(img, (tw, th), interpolation=cv2.INTER_AREA)
+            cv2.putText(sheet, "%d  %.1fs" % (m["n"], m["t"]), (k * tw + 6, y + th + 19), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.55, (255, 255, 255), 1, cv2.LINE_AA)
+        ok, buf = cv2.imencode(".jpg", sheet, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        if ok:
+            out.write_bytes(buf.tobytes())
+            return out
+    except Exception as e:
+        log_error("shorts", "Couldn't make the moments sheet for the thumbnails", repr(e))
+    return None
+
+
+def thumb_versions(x, th):
+    """A pick's versions: the original (0), then each revision. Each {file, frame, recipe}."""
+    first = {"file": x["file"] if th.get("text") else x["clean"], "frame": x.get("frame"),
+             "recipe": x.get("recipe") or thumbnails.recipe(text=th.get("text") or "", t=x.get("t"))}
+    return [first] + [r for r in x.get("revs") or [] if isinstance(r, dict)]
+
+
+REVISE_PROMPT = """You're revising the thumbnail of a YouTube Short (a 1080 x 1920 JPG) for Alex, from Edit Studio.
+The Short: "%(title)s" (its hook line: "%(hook)s").
+
+Look at these with the Read tool before you answer:
+- the thumbnail as it is now: %(now)s
+%(sheet)s
+Alex asks: "%(ask)s"
+
+The thumbnail is drawn by Edit Studio from a recipe, on the frame at second t of the Short. Its recipe now:
+%(recipe)s
+
+%(help)s
+
+Change what Alex asks for and keep everything else. Positions are fractions of the frame (x across, y down), so look
+at the picture to place arrows, circles, the zoom point and the words. If he asks for something the recipe can't do
+(redraw his face, add a picture that isn't in the Short, ...), do the nearest thing it can and say so in the note.
+
+Answer with exactly this JSON and nothing else:
+{"recipe": {only the fields you change}, "note": "one short sentence for Alex: what you changed (and what you couldn't)"}"""
+
+
+def update_pick(p: Path, sh, n, fn):
+    """Change thumbnail pick n of a Short in shorts.json as it is now (fn(pick)), under the lock."""
+    with _lock:
+        d = read_json(p / SHORTS_FILE) or {}
+        for x in (d.get("shorts") or []) + (d.get("earlier") or []):
+            if x.get("id") == sh["id"] and x.get("sig") == sh.get("sig") and x.get("start") == sh.get("start"):
+                lst = (x.get("thumbs") or {}).get("list") or []
+                if n < len(lst):
+                    fn(lst[n])
+        write_json(p / SHORTS_FILE, d)
+
+
+def thumb_revise(p: Path, job):
+    """A revision of one thumbnail: Claude looks at it (and at the Short's other moments) and changes its recipe the
+    way Alex asked; the new version is drawn on that frame, or on the new moment's, as <thumb>-r<N>.jpg."""
+    q = job["args"]
+    sh = find_short(p, q.get("short"))
+    th = sh.get("thumbs") if isinstance(sh.get("thumbs"), dict) else None
+    n, v = int(q.get("n") or 0), int(q.get("v") or 0)
+    if not th or n >= len(th.get("list") or []):
+        raise ValueError("that thumbnail isn't there any more: click Thumbnail again")
+    pick = th["list"][n]
+    vers = thumb_versions(pick, th)
+    base = vers[min(max(0, v), len(vers) - 1)]
+    now = p / base["file"]
+    frame = p / (base.get("frame") or pick.get("frame") or "")
+    if not now.is_file() or not frame.is_file():
+        raise ValueError("its files are gone: click Thumbnail again")
+    sheet = p / th["sheet"] if th.get("sheet") else None
+    moments = th.get("moments") or []
+    prompt = REVISE_PROMPT % {
+        "title": sh.get("title") or "", "hook": sh.get("hook") or "", "now": str(now), "ask": q["ask"],
+        "sheet": ("- the other moments of the Short it can be taken from, numbered, with their second in the Short "
+                  "(set t to that second): %s" % sheet) if sheet and sheet.is_file() else
+                 "(Its other moments aren't available for this set: t stays as it is.)",
+        "recipe": json.dumps(base["recipe"], indent=1), "help": thumbnails.RECIPE_HELP}
+    text, _ = claude_answer(prompt, str(p), job, claude_settings(), "revising the thumbnail", tools="Read")
+    s = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
+    a, b = s.find("{"), s.rfind("}")
+    if a < 0 or b < a:
+        raise ValueError("Claude didn't answer with a recipe: " + text[-200:])
+    ans = json.loads(s[a:b + 1])
+    note = " ".join(str(ans.get("note") or "").split())[:300]
+    new = thumbnails.recipe(base["recipe"], **(ans.get("recipe") if isinstance(ans.get("recipe"), dict) else {}))
+    if not sheet or not moments:
+        new["t"] = base["recipe"].get("t")
+    if new == thumbnails.recipe(base["recipe"]):
+        raise ValueError(note or "Claude didn't change anything")
+    job.update(progress=0.8, message="drawing the new version")
+    k = len(pick.get("revs") or []) + 1                   # Rev k, as the card calls it
+    stem = pick["file"][:-4]
+    if new["t"] is not None and abs(new["t"] - float(base["recipe"].get("t") or pick.get("t") or 0)) > 0.05:
+        W, H = THUMB_SIZE                                # another moment: render that frame of the Short
+        edit, lib = load_edit(p), load_library(p)
+        sub, _ = short_timeline(p, sh, W, H, edit, lib, captions=False, hook=False, job={"args": {}})
+        pic = thumb_sub(sub)
+        new["t"] = max(0.0, min(new["t"], clip_layout(pic["main"], lib["items"])[1] - 0.6))
+        frame = p / THUMBS_DIR / ".frames" / (Path(stem).name + "-r%d.png" % k)
+        if not thumb_frame(p, pic, lib, new["t"], frame):
+            raise RuntimeError("couldn't render the frame at %.1f s" % new["t"])
+    rel = "%s-r%d.jpg" % (stem, k)
+    thumbnails.render(frame, new, p / rel)
+    rev = {"file": rel, "frame": frame.relative_to(p).as_posix(), "recipe": new, "ask": q["ask"], "note": note,
+           "from": v, "made": now_iso()}
+    update_pick(p, sh, n, lambda x: x.setdefault("revs", []).append(rev))
+    activity("server", "shorts", "Revised thumbnail %d of %s: %s" % (n + 1, sh.get("title") or sh["id"], q["ask"][:120]),
+             "info", note + "\n" + json.dumps(new))
+    return {"short": sh["id"], "n": n, "file": rel, "note": note}
+
+
+def start_thumb_revise(p: Path, q):
+    """A revision runs on a thread of its own (it waits on Claude), shown with the jobs like Find Shorts."""
+    sh = find_short(p, q.get("id"))
+    ask = " ".join(str(q.get("ask") or "").split())[:600]
+    if not ask:
+        raise ValueError("say what to change")
+    with _lock:
+        cur = next((j for j in _jobs.values() if j["kind"] == "thumbrev" and j["project"] == p.name
+                    and j["args"].get("short") == sh["id"] and j["status"] in ("queued", "running")), None)
+        if cur:
+            raise ValueError("a revision of this Short's thumbnail is still being made")
+        job = {"id": uuid.uuid4().hex[:10], "kind": "thumbrev", "project": p.name,
+               "label": "Thumbnail revision: " + (sh.get("title") or sh["id"])[:40], "status": "running",
+               "progress": 0.0, "message": "", "started": time.time(), "finished": None, "result": None,
+               "args": {"short": sh["id"], "n": int(q.get("n") or 0), "v": int(q.get("v") or 0), "ask": ask}}
+        _jobs[job["id"]] = job
+    activity("job", "start", "Started: %s (%s)" % (job["label"], ask[:100]))
+
+    def go():
+        try:
+            job["result"] = thumb_revise(p, job)
+            job["status"], job["progress"] = "done", 1.0
+            activity("job", "done", "Finished: %s (%.0f s)" % (job["label"], time.time() - job["started"]))
+        except Exception as e:
+            if job.get("stop"):
+                job["status"], job["message"] = "stopped", "stopped"
+                activity("job", "stop", "Stopped: " + job["label"], "warn")
+            else:
+                job["status"], job["message"] = "error", str(e)[-600:]
+                log_error("job", "%s (%s) failed: %s" % (job["label"], p.name, str(e)[-300:]), traceback.format_exc())
+        finally:
+            job["finished"] = time.time()
+    threading.Thread(target=go, daemon=True).start()
+    return job
 
 
 def short_thumbs(p: Path, job):
@@ -3350,36 +3546,36 @@ def short_thumbs(p: Path, job):
         t = round(k / fps, 3)
         if t < 0.2 or t > total - 0.4 or any(abs(t - c) < 0.2 for c in cuts):   # a cut or a transition: skip it
             continue
-        cands.append({"t": t, "energy": energy(t), "role": role(t), "m": thumbnails.score(img)})
+        cands.append({"t": t, "energy": energy(t), "role": role(t), "m": thumbnails.score(img), "k": k})
         job.update(progress=0.45 + 0.1 * (k + 1) / len(imgs), message="scoring %d moments" % len(imgs))
     best = thumbnails.pick(cands, n=4, gap=max(1.5, total / 12.0))
     if not best:
         raise ValueError("couldn't read the pictures in this Short")
     text = thumb_text(sh, q)
     old = (sh.get("thumbs") or {}).get("list") or [] if isinstance(sh.get("thumbs"), dict) else []
+    step = max(1, int(math.ceil(len(cands) / 40.0)))     # the moments a revision can switch to, numbered on a sheet
+    moments = [{"n": i + 1, "t": c["t"]} for i, c in enumerate(cands[::step])]
+    sheet = moments_sheet([imgs[c["k"]] for c in cands[::step]], moments, frames / (base + "-moments.jpg"))
     made = []
     for n, c in enumerate(sorted(best, key=lambda c: -c["total"])):
         job.update(progress=0.55 + 0.43 * n / len(best), message="rendering thumbnail %d of %d" % (n + 1, len(best)))
-        tmp = frames / ("%s-%d.mp4" % (base, n + 1))
         png = frames / ("%s-%d.png" % (base, n + 1))
-        export_edit(p, short_frame_edit(pic, items, c["t"]), lib, tmp, None, _mode="video", _frame=(W, H, 30), _frames=1)
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(tmp), "-frames:v", "1", str(png)],
-                       capture_output=True, creationflags=NO_WINDOW, timeout=120)
-        tmp.unlink(missing_ok=True)
-        if not png.is_file():
+        if not thumb_frame(p, pic, lib, c["t"], png):
             continue
         rel = "%s/%s-thumb%d" % (THUMBS_DIR, base, n + 1)
         thumbnails.compose(png, text, p / (rel + ".jpg") if text else None, p / (rel + "-clean.jpg"))
         made.append({"file": rel + ".jpg", "clean": rel + "-clean.jpg", "frame": png.relative_to(p).as_posix(),
-                     "t": c["t"], "score": c["total"], "why": c["why"]})
+                     "t": c["t"], "score": c["total"], "why": c["why"], "recipe": thumbnails.recipe(text=text, t=c["t"]),
+                     "revs": []})
     if not made:
         raise RuntimeError("couldn't render the thumbnails (see studio-errors.log)")
     keep = {f for x in made for f in (x["file"], x["clean"], x["frame"])}
-    for x in old:                                        # a set made before with more frames: drop the extras
-        for f in (x.get("file"), x.get("clean"), x.get("frame")):
+    for x in old:                                        # the set before: drop what isn't reused (and its revisions)
+        for f in [x.get("file"), x.get("clean"), x.get("frame")] + [f for r in x.get("revs") or [] for f in (r.get("file"), r.get("frame"))]:
             if f and f not in keep and f.startswith(THUMBS_DIR + "/"):
                 (p / f).unlink(missing_ok=True)
-    th = {"made": now_iso(), "text": text, "list": made, "looked": len(cands)}
+    th = {"made": now_iso(), "text": text, "list": made, "looked": len(cands), "moments": moments,
+          "sheet": sheet.relative_to(p).as_posix() if sheet else None}
     save_thumbs(p, sh, th)
     activity("server", "shorts", "Made %d thumbnails for the Short %s from %d moments" % (len(made), sh.get("title") or sh["id"], len(cands)),
              "info", "\n".join("%s at %s (%d): %s" % (x["file"], shorts.fmt(x["t"]), x["score"], x["why"]) for x in made))
@@ -4003,6 +4199,8 @@ class Handler(BaseHTTPRequestHandler):
                                                          hook=q.get("hook", True) is not False)))
             if path == "/api/short-describe":
                 return self.send_json(public_job(start_short_describe(PROJECT, self.read_body_json())))
+            if path == "/api/thumb-revise":
+                return self.send_json(public_job(start_thumb_revise(PROJECT, self.read_body_json())))
             if path == "/api/short-thumbs":
                 q = self.read_body_json()
                 if q.get("retext"):                          # new words on the frames already picked: right away

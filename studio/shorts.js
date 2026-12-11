@@ -4,10 +4,11 @@
    edit list as a little timeline of its own: lines from anywhere in the timeline or the unused takes, punch-ins,
    cutaways, music and sound effects from the project, captions, cropped to 9:16) renders into renders/, so it is also
    under Versions. Thumbnail (POST /api/short-thumbs, short_thumbs + thumbnails.py) picks its best frames and sets
-   the hook on them, into renders/thumbnails/. Each card copies its title and its description with hashtags for the
+   the hook on them, into renders/thumbnails/; Revise (POST /api/thumb-revise, thumb_revise) has Claude change one's
+   recipe the way Alex asks, a new version beside the others. Each card copies its title and its description with hashtags for the
    upload (Write a description: POST /api/short-describe, for one found without them). Everything here is prefixed sa / SA (the app's scripts share one scope). */
-const SA = { doc: null, loaded: false, sig: "", seen: null, preview: null, timer: 0, error: "", thumbSel: {}, thumbPlain: {}, thumbText: {} };
-const SA_KINDS = ["shorts", "short", "thumb", "describe"];
+const SA = { doc: null, loaded: false, sig: "", seen: null, preview: null, timer: 0, error: "", thumbSel: {}, thumbPlain: {}, thumbText: {}, thumbVer: {}, thumbAsk: {} };
+const SA_KINDS = ["shorts", "short", "thumb", "describe", "thumbrev"];
 const SA_OPTS = "es-shorts-options";
 const SA_SCORES = [["hook", "Hook"], ["complete", "Complete"], ["payoff", "Payoff"], ["energy", "Energy"]];
 
@@ -79,6 +80,13 @@ function shortsPoll(jobs) {
       setSaveState("Thumbnails ready: pick one on its Short", "ok");
     } else if (j.kind === "thumb" && j.status === "error") {
       banner(["Making the thumbnails didn't work: " + j.message]);
+    } else if (j.kind === "thumbrev" && j.status === "done" && j.result) {
+      delete SA.thumbVer[j.result.short + ":" + j.result.n];   // show the new version
+      SA.thumbSel[j.result.short] = j.result.n;
+      loadShorts();
+      setSaveState("New version" + (j.result.note ? ": " + j.result.note : ""), "ok");
+    } else if (j.kind === "thumbrev" && j.status === "error") {
+      banner(["The thumbnail revision didn't work: " + j.message]);
     } else if (j.kind === "describe" && j.status === "done") {
       loadShorts();
       setSaveState("Description written", "ok");
@@ -266,7 +274,25 @@ async function saRetext(x, text) {
   } catch (e) { setSaveState("Couldn't change it: " + e.message, "err"); }
 }
 
-// the thumbnails made for a Short: the picks side by side, the chosen one big, and its words
+// a pick's versions: the original (0), then each revision Alex asked for
+function saVersions(th, q) {
+  return [{ file: th.text ? q.file : q.clean, orig: true }].concat(q.revs || []);
+}
+
+async function saRevise(x, n, v, ask) {
+  if (!ask) return setSaveState("Say what to change first", "err");
+  try {
+    const j = await saPost("/api/thumb-revise", { id: x.id, n, v, ask });
+    delete SA.thumbAsk[x.id];
+    S.jobs = (S.jobs || []).filter((q) => q.id !== j.id).concat([j]);
+    setSaveState("Claude is revising it: about half a minute", "ok");
+    renderShorts();
+    renderJobs();
+  } catch (e) { setSaveState("Couldn't start: " + e.message, "err"); }
+}
+
+// the thumbnails made for a Short: the picks side by side, the chosen one big with its versions, its words, and
+// a box to ask for a change
 function saThumbBox(x, job) {
   const th = x.thumbs;
   const box = el("div", "sa-thumbs");
@@ -274,20 +300,29 @@ function saThumbBox(x, job) {
   const list = (th && th.list) || [];
   if (!list.length) return null;
   const v = "?v=" + encodeURIComponent(th.made || "");
-  let sel = Math.min(SA.thumbSel[x.id] || 0, list.length - 1);
+  const sel = Math.min(SA.thumbSel[x.id] || 0, list.length - 1);
   const plain = !!SA.thumbPlain[x.id] || !th.text;
-  const pic = (q) => fileUrl(plain ? q.clean : q.file) + v;
+  const shown = (n) => {                                    // which version of pick n is showing (the newest unless picked)
+    const k = SA.thumbVer[x.id + ":" + n];
+    const last = saVersions(th, list[n]).length - 1;
+    return k == null || k > last ? last : k;
+  };
+  const fileOf = (n) => {
+    const k = shown(n);
+    return k === 0 && plain ? list[n].clean : saVersions(th, list[n])[k].file;
+  };
+  const pic = (n) => fileUrl(fileOf(n)) + v;
   const big = el("img", "sa-thumb-big");
-  big.src = pic(list[sel]);
+  big.src = pic(sel);
   big.alt = "Thumbnail " + (sel + 1);
   big.title = "Open it full size";
-  big.onclick = () => window.open(pic(list[sel]), "_blank");
+  big.onclick = () => window.open(pic(sel), "_blank");
   const side = el("div", "sa-thumb-side");
   const row = el("div", "sa-thumb-row");
   list.forEach((q, n) => {
     const b = el("button", "sa-thumb-pick" + (n === sel ? " on" : ""));
     const im = el("img");
-    im.src = pic(q);
+    im.src = pic(n);
     im.alt = "Thumbnail " + (n + 1);
     b.appendChild(im);
     b.title = "At " + fmt(q.t) + " in the Short · " + q.why;
@@ -296,7 +331,38 @@ function saThumbBox(x, job) {
   });
   side.appendChild(row);
   const q = list[sel];
+  const vs = saVersions(th, q);
+  const k = shown(sel);
   side.appendChild(el("div", "sa-why", (sel === 0 ? "Best pick" : "Pick " + (sel + 1)) + " · " + fmt(q.t) + " in · " + q.why));
+  if (vs.length > 1) {                                       // its versions: the original and each revision
+    const vr = el("div", "sa-vers");
+    vs.forEach((r, i) => {
+      const b = el("button", "mini" + (i === k ? " on" : ""), i ? "Rev " + i : "Original");
+      b.title = i ? "You asked: " + r.ask : "The thumbnail as it was first made";
+      b.onclick = () => { SA.thumbVer[x.id + ":" + sel] = i; renderShorts(); };
+      vr.appendChild(b);
+    });
+    side.appendChild(vr);
+    if (k > 0) side.appendChild(el("div", "sa-why", "You asked: “" + vs[k].ask + "”" + (vs[k].note ? " · " + vs[k].note : "")));
+  }
+  const revJob = saJobs().find((j) => j.kind === "thumbrev" && j.args_short === x.id && saActive(j));
+  if (revJob) {
+    side.appendChild(saBar(revJob));
+  } else {
+    const ask = el("textarea", "sa-ask");
+    ask.rows = 2;
+    ask.placeholder = "Ask for a change, e.g. bigger words at the bottom, circle the phone, the moment I laugh";
+    ask.value = SA.thumbAsk[x.id] || "";
+    ask.oninput = () => { SA.thumbAsk[x.id] = ask.value; };
+    ask.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); saRevise(x, sel, k, ask.value.trim()); } };
+    side.appendChild(ask);
+    const rb = el("div", "sa-thumb-btns");
+    const go = el("button", "btn accent small", "Revise");
+    go.title = "Claude looks at this version and makes a new one the way you asked (" + (k ? "Rev " + k : "the original") + " stays)";
+    go.onclick = () => saRevise(x, sel, k, ask.value.trim());
+    rb.appendChild(go);
+    side.appendChild(rb);
+  }
   const tx = el("input", "sa-focus");
   tx.placeholder = "Words on it (empty = none)";
   tx.value = SA.thumbText[x.id] != null ? SA.thumbText[x.id] : (th.text || "");
@@ -305,17 +371,17 @@ function saThumbBox(x, job) {
   side.appendChild(tx);
   const btns = el("div", "sa-thumb-btns");
   const up = el("button", "mini", "Change words");
-  up.title = "Put these words on the same frames (Enter does it too)";
+  up.title = "Put these words on the 4 originals, on the same frames (Enter does it too). Revisions keep theirs";
   up.onclick = () => saRetext(x, tx.value.trim());
   btns.appendChild(up);
-  if (th.text) {
+  if (th.text && k === 0) {
     const pl = el("button", "mini", plain ? "With words" : "Without words");
     pl.onclick = () => { SA.thumbPlain[x.id] = !plain; renderShorts(); };
     btns.appendChild(pl);
   }
   const sh = el("button", "mini", "Show in folder");
   sh.title = "The JPG to upload as the Short's thumbnail (1080 × 1920)";
-  sh.onclick = () => reveal(plain ? q.clean : q.file);
+  sh.onclick = () => reveal(fileOf(sel));
   btns.appendChild(sh);
   side.appendChild(btns);
   box.append(big, side);

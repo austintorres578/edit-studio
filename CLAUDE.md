@@ -288,7 +288,12 @@ words) builds the Short's timeline (`short_timeline`, no captions), scores a fra
 (`thumbnails.py`: face size, eyes, smile, sharpness, colour, exposure, plus loudness and the piece's role), keeps the
 4 best that differ, renders each through `export_edit` exactly as the Short shows it and sets the hook on it. Files:
 `renders/thumbnails/<project>-<title>-thumb<N>.jpg` (with words) and `…-clean.jpg`, the raw frame in `.frames/`;
-listed on the Short as `thumbs: {made, text, looked, list: [{file, clean, frame, t, score, why}]}`.
+listed on the Short as `thumbs: {made, text, looked, moments, sheet, list: [{file, clean, frame, t, score, why, recipe,
+revs}]}`. Each is drawn from a `recipe` (`thumbnails.recipe` / `render`: words, font, colours, place, box, zoom,
+brightness, arrows and circles, the moment `t`). **Revise** (`POST /api/thumb-revise` `{id, n, v, ask}`, a "thumbrev"
+job) shows Claude (Read only) that version and `sheet` (the Short's moments, numbered), takes back a changed recipe and
+draws `…-thumb<N>-r<K>.jpg`, appended to `revs` (`{file, frame, recipe, ask, note, from}`). To revise one by hand,
+change a recipe and call `thumbnails.render(frame, recipe, out)` the same way.
 
 ## Styles (learning from other people's videos)
 

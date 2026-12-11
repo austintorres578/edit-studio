@@ -1011,6 +1011,9 @@ table.keys tr:hover td { background: var(--panel-2); }
 .sa-thumb-pick:hover:not(.on) { border-color: var(--line-2); }
 .sa-thumb-side .sa-why { font-size: 11px; }
 .sa-thumb-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.sa-vers { display: flex; gap: 4px; flex-wrap: wrap; }
+.sa-vers .mini.on { border-color: var(--accent); color: var(--text); }
+.sa-ask { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; font-size: 12px; }
 .sa-yt { display: flex; flex-direction: column; gap: 4px; border-top: 1px solid var(--line); padding-top: 6px; }
 .sa-yt-head { display: flex; align-items: center; gap: 6px; }
 .sa-desc { color: var(--text); line-height: 1.45; user-select: text; }

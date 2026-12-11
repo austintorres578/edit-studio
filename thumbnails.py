@@ -4,8 +4,10 @@ The server (studio_server.py short_thumbs) renders the Short's picture small at 
 a viewer sees) and asks score() what each frame has: a face (how big, eyes open, smiling), how sharp, how colourful, how well
 exposed. pick() ranks them together with how loud that moment is and keeps a few that look different from each
 other. The server then renders each pick exactly as it looks in the Short (grade, green screen, cutaways, crop) and
-compose() punches the colour up a little and sets the text on it where the picture is calmest, away from his face. OpenCV and Pillow only; no
-model files beyond the Haar cascades that ship with OpenCV."""
+compose() punches the colour up a little and sets the text on it where the picture is calmest, away from his face.
+Every thumbnail is drawn from a recipe (recipe(), render()): its words, font, colours, placement, zoom, colour and
+arrows or circles, so a revision Alex asks for is a changed recipe drawn on the same frame (or on another moment's).
+OpenCV and Pillow only; no model files beyond the Haar cascades that ship with OpenCV."""
 from pathlib import Path
 
 FONTS = [Path("C:/Windows/Fonts") / f for f in ("impact.ttf", "ariblk.ttf", "arialbd.ttf", "segoeuib.ttf")]
@@ -135,18 +137,6 @@ def pick(cands, n=4, gap=2.0):
     return chosen
 
 
-# ---------- the picture ----------
-def _font(size):
-    from PIL import ImageFont
-    for f in FONTS:
-        if f.is_file():
-            try:
-                return ImageFont.truetype(str(f), size)
-            except OSError:
-                continue
-    return ImageFont.load_default()
-
-
 def _layouts(words, font, maxw):
     """The ways to break the words into 1-3 lines that fit maxw, each balanced (the widest line as short as it can be)."""
     from itertools import combinations
@@ -175,20 +165,143 @@ def _highlight(words):
     return best if len(words[best]) > 3 else -1
 
 
+# ---------- the picture, drawn from a recipe ----------
+FONT_FILES = {"impact": "impact.ttf", "arial black": "ariblk.ttf", "arial bold": "arialbd.ttf",
+              "bahnschrift": "bahnschrift.ttf", "segoe bold": "segoeuib.ttf", "comic": "comicbd.ttf",
+              "georgia bold": "georgiab.ttf", "verdana bold": "verdanab.ttf"}
+PLACES = ("auto", "top", "middle", "bottom")
+DEFAULT = {"t": None, "text": "", "upper": True, "font": "impact", "size": 1.0, "place": "auto", "y": None,
+           "color": "#ffffff", "highlight": None, "highlight_color": "#ffd600", "stroke_color": "#000000",
+           "box": None, "zoom": 1.0, "zx": 0.5, "zy": 0.5, "bright": 1.0, "contrast": 1.08, "saturation": 1.15,
+           "shapes": []}
+RECIPE_HELP = """Recipe fields (anything left out keeps its value):
+- t: the second in the Short the picture is taken from (another moment: one of the numbered moments' seconds)
+- text: the words on it ("" for none); upper: true for capitals
+- font: one of %s
+- size: 1 = as big as fits (the default), 0.6 smaller, up to 1.4 bigger
+- place: auto (the calmest part of the picture, never over the face), top, middle or bottom; y: or exactly where the
+  top of the words goes, 0 (top) .. 1 (bottom) of the frame, which overrides place
+- color, highlight_color, stroke_color: "#rrggbb" for the words, the highlighted words and their outline
+- highlight: the words to colour, e.g. ["POCKET"] ([] for none, null to let it choose one)
+- box: "#rrggbb" for a solid bar behind each line (null for none)
+- zoom: 1 = the whole frame, 1.5 = punched in 1.5x; zx, zy: the point to zoom in on, 0..1 across and down
+- bright, contrast, saturation: 1 = unchanged (contrast 1.08 and saturation 1.15 are the default lift)
+- shapes: drawn on top, each {"type": "arrow", "from": [x, y], "to": [x, y], "color": "#ff2d2d"} or {"type":
+  "circle", "x": .5, "y": .4, "r": .12, "color": "#ff2d2d"} (fractions of the frame; r of its width)""" % ", ".join(FONT_FILES)
+
+
+def _font(size, name="impact"):
+    from PIL import ImageFont
+    files = [FONT_FILES.get(str(name or "").lower(), "impact.ttf")] + [f.name for f in FONTS]
+    for f in files:
+        p = Path("C:/Windows/Fonts") / f
+        if p.is_file():
+            try:
+                return ImageFont.truetype(str(p), size)
+            except OSError:
+                continue
+    return ImageFont.load_default()
+
+
+def _rgb(v, default):
+    s = str(v or "").strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(c * 2 for c in s)
+    try:
+        return tuple(int(s[i:i + 2], 16) for i in (0, 2, 4)) if len(s) == 6 else default
+    except ValueError:
+        return default
+
+
+def recipe(r=None, **over):
+    """A complete, checked recipe: the defaults, then r, then over; every value clamped to what render() can draw."""
+    out = dict(DEFAULT)
+    for src in (r or {}), over:
+        for k, v in (src or {}).items():
+            if k in DEFAULT:
+                out[k] = v
+    num = lambda k, lo, hi: max(lo, min(hi, float(out[k]))) if isinstance(out[k], (int, float)) else DEFAULT[k]
+    for k, lo, hi in (("size", 0.3, 1.6), ("zoom", 1.0, 3.0), ("zx", 0, 1), ("zy", 0, 1), ("bright", 0.4, 1.8),
+                      ("contrast", 0.5, 1.8), ("saturation", 0, 2.2)):
+        out[k] = round(num(k, lo, hi), 3)
+    out["y"] = round(max(0.0, min(0.95, float(out["y"]))), 3) if isinstance(out["y"], (int, float)) else None
+    out["t"] = float(out["t"]) if isinstance(out["t"], (int, float)) else None
+    out["text"] = " ".join(str(out["text"] or "").split())[:100]
+    out["upper"] = out["upper"] is not False
+    out["font"] = str(out["font"] or "impact").lower() if str(out["font"] or "").lower() in FONT_FILES else "impact"
+    out["place"] = out["place"] if out["place"] in PLACES else "auto"
+    for k in ("color", "highlight_color", "stroke_color"):
+        out[k] = "#%02x%02x%02x" % _rgb(out[k], _rgb(DEFAULT[k], (255, 255, 255)))
+    out["box"] = "#%02x%02x%02x" % _rgb(out["box"], (0, 0, 0)) if out["box"] else None
+    hl = out["highlight"]
+    out["highlight"] = [str(w).upper().strip() for w in hl][:8] if isinstance(hl, list) else None
+    shapes = []
+    for s in out["shapes"] if isinstance(out["shapes"], list) else []:
+        if not isinstance(s, dict):
+            continue
+        f = lambda v: max(0.0, min(1.0, float(v))) if isinstance(v, (int, float)) else None
+        col = "#%02x%02x%02x" % _rgb(s.get("color"), (255, 45, 45))
+        if s.get("type") == "arrow" and all(isinstance(s.get(k), list) and len(s[k]) == 2 for k in ("from", "to")):
+            a, b = [f(v) for v in s["from"]], [f(v) for v in s["to"]]
+            if None not in a + b:
+                shapes.append({"type": "arrow", "from": a, "to": b, "color": col})
+        elif s.get("type") == "circle" and None not in (f(s.get("x")), f(s.get("y")), f(s.get("r"))):
+            shapes.append({"type": "circle", "x": f(s["x"]), "y": f(s["y"]), "r": max(0.02, f(s["r"])), "color": col})
+    out["shapes"] = shapes[:6]
+    return out
+
+
 def compose(src_png, text, out_text, out_clean):
-    """The frame (a PNG the size of the Short) with its colour lifted, saved clean, and again with the text on it.
-    The words go in balanced lines as big as they can be where the picture is calmest, never over his face."""
+    """The original thumbnail of a frame: saved clean (colour lifted), and with the words on it (the default recipe)."""
+    render(src_png, recipe(text=""), out_clean)
+    return render(src_png, recipe(text=text), out_text) if out_text and str(text or "").strip() else None
+
+
+def render(src_png, r, out):
+    """Draw a recipe (recipe()) on a frame (a PNG the size of the Short) and save it as a JPG. The words go in
+    balanced lines as big as they can be (times size), where the picture is calmest (place auto), never over his face."""
     import numpy as np
     from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
     im = Image.open(src_png).convert("RGB")
-    im = ImageEnhance.Contrast(im).enhance(1.08)
-    im = ImageEnhance.Color(im).enhance(1.15)
-    im = ImageEnhance.Sharpness(im).enhance(1.35)
-    im.save(out_clean, quality=92)
     W, H = im.size
-    words = " ".join(str(text or "").upper().split()).split()
-    if not words or not out_text:
-        return None
+    if r["zoom"] > 1.001:                                      # punch in on (zx, zy)
+        cw, ch = W / r["zoom"], H / r["zoom"]
+        x0 = min(max(0.0, r["zx"] * W - cw / 2), W - cw)
+        y0 = min(max(0.0, r["zy"] * H - ch / 2), H - ch)
+        im = im.crop((int(x0), int(y0), int(x0 + cw), int(y0 + ch))).resize((W, H), Image.LANCZOS)
+    for f, k in ((ImageEnhance.Brightness, "bright"), (ImageEnhance.Contrast, "contrast"), (ImageEnhance.Color, "saturation")):
+        if abs(r[k] - 1) > 0.001:
+            im = f(im).enhance(r[k])
+    im = ImageEnhance.Sharpness(im).enhance(1.35)
+    words = (r["text"].upper() if r["upper"] else r["text"]).split()
+    info = {"lines": [], "y": None}
+    if words:
+        info = _words(im, words, r)
+    draw = ImageDraw.Draw(im)
+    for s in r["shapes"]:
+        col, wd = _rgb(s["color"], (255, 45, 45)), max(6, W // 70)
+        if s["type"] == "circle":
+            cx, cy, rr = s["x"] * W, s["y"] * H, s["r"] * W
+            draw.ellipse((cx - rr - 3, cy - rr - 3, cx + rr + 3, cy + rr + 3), outline=(0, 0, 0), width=wd + 6)
+            draw.ellipse((cx - rr, cy - rr, cx + rr, cy + rr), outline=col, width=wd)
+        else:
+            (ax, ay), (bx, by) = [(p[0] * W, p[1] * H) for p in (s["from"], s["to"])]
+            import math
+            ang, head = math.atan2(by - ay, bx - ax), wd * 4.5
+            tip = [(bx, by), (bx - head * math.cos(ang - 0.45), by - head * math.sin(ang - 0.45)),
+                   (bx - head * math.cos(ang + 0.45), by - head * math.sin(ang + 0.45))]
+            end = (bx - head * 0.8 * math.cos(ang), by - head * 0.8 * math.sin(ang))
+            draw.line((ax, ay) + end, fill=(0, 0, 0), width=wd + 8)
+            draw.polygon(tip, fill=col, outline=(0, 0, 0), width=4)
+            draw.line((ax, ay) + end, fill=col, width=wd)
+    im.save(out, quality=92)
+    return info
+
+
+def _words(im, words, r):
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageFilter
+    W, H = im.size
     cv2, _ = _cv()
     bgr = cv2.cvtColor(np.asarray(im), cv2.COLOR_RGB2BGR)
     fs = faces(bgr)
@@ -208,47 +321,66 @@ def compose(src_png, text, out_text, out_clean):
             return 0.0
         tot = ii[y1, x1] - ii[y0, x1] - ii[y1, x0] + ii[y0, x0]
         return float(tot) / ((x1 - x0) * (y1 - y0)) / avg
-    maxw, top = W * 0.9, int(H * 0.095)
+    lo, hi = {"top": (0.04, 0.4), "middle": (0.3, 0.7), "bottom": (0.5, 0.9)}.get(r["place"], (0.04, 0.8))
+    if r["y"] is not None:
+        lo, hi = r["y"], 0.98
+    maxw, top = W * 0.9, int(H * 0.095 * r["size"])
     best, size = None, top
-    while size >= int(H * 0.038):
-        font = _font(size)
+    while size >= int(H * 0.03):
+        font = _font(size, r["font"])
         lh = int(size * 1.1)
         for bw, lines in _layouts(words, font, maxw):
             bh = lh * len(lines)
             # fewer lines read faster, and a line shouldn't end on a little word ("IN MY / POCKET")
             shape = 0.06 * (len(lines) - 1) + 0.2 * sum(l[-1].strip(".,!?").lower() in STOP for l in lines[:-1])
             x0, x1 = (W - bw) / 2 - size * 0.2, (W + bw) / 2 + size * 0.2
-            for y0 in range(int(H * 0.04), int(H * 0.8 - bh), max(1, H // 100)):
-                cost = 0.6 * busy(x0, y0, x1, y0 + bh) + (1 - size / float(top)) + 0.25 * y0 / H + shape
-                if face and not (y0 + bh < face[1] or y0 > face[1] + face[3] or x1 < face[0] or x0 > face[0] + face[2]):
-                    cost += 3
+            ys = [int(H * lo)] if r["y"] is not None else range(int(H * lo), int(H * hi - bh), max(1, H // 100))
+            for y0 in ys:
+                if y0 + bh > H * hi:
+                    continue
+                cost = (1 - size / float(top)) + shape
+                if r["y"] is None:
+                    cost += 0.6 * busy(x0, y0, x1, y0 + bh) + 0.25 * y0 / H
+                    if face and not (y0 + bh < face[1] or y0 > face[1] + face[3] or x1 < face[0] or x0 > face[0] + face[2]):
+                        cost += 3
                 if best is None or cost < best[0]:
                     best = (cost, size, font, lines, y0, lh)
         size = int(size * 0.9)
-    if best is None:                                           # far too many words: as small as it goes, at the top
-        size = int(H * 0.038)
-        font = _font(size)
-        best = (0, size, font, _layouts(words, font, 10 ** 6)[-1][1], int(H * 0.04), int(size * 1.1))
+    if best is None:                                           # far too many words: as small as it goes
+        size = int(H * 0.03)
+        font = _font(size, r["font"])
+        best = (0, size, font, _layouts(words, font, 10 ** 6)[-1][1], int(H * lo), int(size * 1.1))
     _, size, font, lines, y0, lh = best
-    hi = _highlight(words)
-    stroke = max(4, size // 10)
-    shadow = Image.new("L", im.size, 0)
-    sd = ImageDraw.Draw(shadow)
-    k = 0
-    placed = []
+    if r["highlight"] is None:
+        k = _highlight(words)
+        hl = {k} if k >= 0 else set()
+    else:
+        want = {w.strip(".,!?\"'") for w in r["highlight"]}
+        hl = {i for i, w in enumerate(words) if w.upper().strip(".,!?\"'") in want}
+    color, hcolor, scolor = (_rgb(r[k], (255, 255, 255)) for k in ("color", "highlight_color", "stroke_color"))
+    stroke = max(4, size // 10) if not r["box"] else max(2, size // 25)
+    draw = ImageDraw.Draw(im)
+    if r["box"]:                                               # a solid bar behind each line
+        for n, line in enumerate(lines):
+            w = font.getlength(" ".join(line))
+            y = y0 + n * lh
+            draw.rounded_rectangle(((W - w) / 2 - size * 0.25, y - size * 0.06, (W + w) / 2 + size * 0.25, y + lh * 0.98),
+                                   radius=int(size * 0.15), fill=_rgb(r["box"], (0, 0, 0)))
+    placed, k = [], 0
     for n, line in enumerate(lines):
         y = y0 + n * lh - int(size * 0.08)
         x = (W - font.getlength(" ".join(line))) / 2.0
         for w in line:
-            placed.append((x, y, w, k == hi))
-            sd.text((x + size * 0.05, y + size * 0.07), w, font=font, fill=200, stroke_width=stroke)
+            placed.append((x, y, w, k in hl))
             x += font.getlength(w + " ")
             k += 1
-    shadow = shadow.filter(ImageFilter.GaussianBlur(size * 0.08))
-    im.paste((0, 0, 0), (0, 0), shadow)
-    layer = ImageDraw.Draw(im)
-    for x, y, w, hl in placed:
-        layer.text((x, y), w, font=font, fill=HIGHLIGHT if hl else (255, 255, 255), stroke_width=stroke,
-                   stroke_fill=(0, 0, 0))
-    im.save(out_text, quality=92)
+    if not r["box"]:
+        shadow = Image.new("L", im.size, 0)
+        sd = ImageDraw.Draw(shadow)
+        for x, y, w, _ in placed:
+            sd.text((x + size * 0.05, y + size * 0.07), w, font=font, fill=200, stroke_width=stroke)
+        im.paste((0, 0, 0), (0, 0), shadow.filter(ImageFilter.GaussianBlur(size * 0.08)))
+        draw = ImageDraw.Draw(im)
+    for x, y, w, h in placed:
+        draw.text((x, y), w, font=font, fill=hcolor if h else color, stroke_width=stroke, stroke_fill=scolor)
     return {"size": size, "lines": [" ".join(l) for l in lines], "y": round(y0 / float(H), 3)}
